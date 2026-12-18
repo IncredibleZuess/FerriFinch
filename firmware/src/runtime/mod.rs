@@ -8,23 +8,11 @@ use embassy_sync::{
 };
 
 pub static RADIO: Inbox<u32, 8> = Inbox::new();
-pub static UI: Inbox<UiEvent, 4> = Inbox::new();
+pub static UI: Inbox<finch_ui::Key, 16> = Inbox::new();
 pub static STORAGE: Inbox<u32, 4> = Inbox::new();
 pub static GNSS: Inbox<u32, 2> = Inbox::new();
 pub static BLE: Inbox<finch_phone::Incoming, 4> = Inbox::new();
 pub static COMMANDS: Inbox<finch_phone::Packet, 4> = Inbox::new();
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "Keep incoming text inline in four fixed slots"
-)]
-pub enum UiEvent {
-    Refresh,
-    SendResult { accepted: bool },
-    Radio(finch_ui::Radio),
-    Incoming { from: u32, text: finch_phone::Text },
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -144,17 +132,17 @@ mod tests {
 
     #[test]
     fn bursts_are_isolated_between_owners() {
-        for n in 0..10 {
+        for n in 0..18 {
             assert_eq!(RADIO.try_send(n).is_ok(), n < 8);
             assert_eq!(STORAGE.try_send(n).is_ok(), n < 4);
             assert_eq!(GNSS.try_send(n).is_ok(), n < 2);
-            assert_eq!(UI.try_send(UiEvent::Refresh).is_ok(), n < 4);
+            assert_eq!(UI.try_send(finch_ui::Key::Enter).is_ok(), n < 16);
         }
-        assert_eq!(GNSS.stats().rejected, 8);
+        assert_eq!(GNSS.stats().rejected, 16);
         assert_eq!(GNSS.cancel_pending(), 2);
         GNSS.try_send(10).unwrap();
         assert_eq!(block_on(GNSS.receive()), 10);
-        assert_eq!(block_on(UI.receive()), UiEvent::Refresh);
+        assert_eq!(block_on(UI.receive()), finch_ui::Key::Enter);
         assert_eq!(block_on(STORAGE.receive()), 0);
         assert_eq!(block_on(RADIO.receive()), 0);
     }
