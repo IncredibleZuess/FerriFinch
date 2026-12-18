@@ -18,9 +18,17 @@ FINCH_BUILD_ID=$(cargo +esp metadata --format-version 1 --locked --filter-platfo
     python3 scripts/build_id.py)
 export FINCH_BUILD_ID
 echo "FerriFinch build $FINCH_BUILD_ID"
-cargo +esp rustc --bin finch-boot --locked --release --target "$target" -Zbuild-std=core,alloc \
-    -Ztrim-paths --config 'profile.release.trim-paths="all"' \
-    -- -C link-arg=-Wl,-Map=target/finch-boot.map
+
+# Cargo 1.100 hashes absolute paths for dependencies outside the manifest
+# directory, even with trim-paths. Keep local crates under one build root.
+stage="$CARGO_TARGET_DIR/source"
+mkdir -p "$stage"
+ln -sfn "$PWD"/{Cargo.lock,boot.x,src} "$PWD/../crates" "$stage/"
+sed 's|\.\./crates/|crates/|g' Cargo.toml > "$stage/Cargo.toml"
+
+cargo +esp rustc --manifest-path "$stage/Cargo.toml" --bin finch-boot --locked --release \
+    --target "$target" -Zbuild-std=core,alloc -Ztrim-paths --config 'profile.release.trim-paths="all"' \
+    -- -C link-arg=-Wl,-Map=../finch-boot.map
 
 xtensa-esp-elf-readelf -hlW "$elf"
 xtensa-esp-elf-size -A "$elf"
