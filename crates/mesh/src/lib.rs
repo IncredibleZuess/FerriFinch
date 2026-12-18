@@ -4,7 +4,9 @@
 //! Keep packet IDs unique across boots for each sender and key.
 
 mod data;
+mod routing;
 pub use data::{Message, Position};
+pub use routing::{Policy, Receipt, Received, Retry, Router};
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use zeroize::Zeroize;
@@ -23,6 +25,8 @@ pub enum Error {
     Malformed,
     Unsupported,
     IdsExhausted,
+    QueueFull,
+    InvalidPolicy,
 }
 
 /// One durable allocation. Persist the inclusive high-water mark before use.
@@ -71,7 +75,7 @@ impl Header {
             want_ack: false,
             via_mqtt: false,
             next_hop: 0,
-            relay_node: from as u8,
+            relay_node: relay_byte(from),
         }
     }
 
@@ -226,5 +230,13 @@ impl Channel {
             header,
             message: data::decode(data)?,
         })
+    }
+}
+
+// Meshtastic reserves zero for an unset relay or next hop.
+fn relay_byte(node: u32) -> u8 {
+    match node as u8 {
+        0 => 0xff,
+        byte => byte,
     }
 }

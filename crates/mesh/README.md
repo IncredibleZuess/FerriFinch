@@ -22,3 +22,13 @@ Run `cargo test --locked`. The tests compare both directions against synthetic p
 ```sh
 python3 tests/vectors.py "$PROTOBUFS" | diff -u tests/vectors.hex -
 ```
+
+## Bounded routing
+
+Create one `Router::<HISTORY, PENDING>::new(local, channel, policy)` per channel. Supply monotonic milliseconds. Set `history_ms` to at least `retry_ms * (retries + 1)`. Choose a nonzero retry interval that covers the radio round trip. Enable relaying only on the intended node for a controlled test.
+
+- `send(now, &mut ids, to, message, want_ack)` returns a frame for immediate transmission. Request ACKs only for unicast. A full pending queue returns `Error::QueueFull`.
+- `receive(now, &mut ids, raw, &mut scratch)` returns optional inbox data, a frame to send and a receipt. An ACK indicates packet reception only. A receipt with a nonzero error reports a NAK. Only decoded supported traffic can relay. Each relay consumes one hop and preserves the ciphertext.
+- Drain `poll(now)` until it returns `None`. Send each retry frame. A retry event without a frame reports timeout. Expired requests ignore late ACKs. Polling frees their slots.
+
+History tracks sender and packet ID in FIFO order. Expiry or eviction allows delivery again. A requested unicast can trigger another relay or ACK after the retry interval without another inbox delivery. There is no broadcast retry, implicit ACK, route learning or persistent replay protection. The radio task owns transmit scheduling, airtime limits and physical delivery. Host simulations do not verify stock-radio exchange or airtime.
