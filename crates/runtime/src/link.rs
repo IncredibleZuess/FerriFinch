@@ -43,7 +43,9 @@ struct Images {
 }
 
 pub(super) struct Link {
-    local: u32,
+    pub local: u32,
+    pub primary_hash: u8,
+    pub aircraft: Option<crate::aircraft::Session>,
     router: Router<32, 2>,
     ids: PacketIds,
     pub destination: u32,
@@ -67,6 +69,7 @@ impl Link {
             retries: 2,
             history_ms: 180_000,
         };
+        let primary_hash = channel.hash();
         let router = Router::new(local, channel, policy)?;
         let media = if let Some(node) = image_peer {
             let peer = Peer::new(node)
@@ -87,6 +90,8 @@ impl Link {
         };
         Ok(Self {
             local,
+            primary_hash,
+            aircraft: None,
             router,
             ids,
             destination: BROADCAST,
@@ -94,6 +99,10 @@ impl Link {
             responses: Deque::new(),
             media,
         })
+    }
+
+    pub fn bridge(&self) -> Option<u32> {
+        self.media.as_ref().map(|media| media.node)
     }
 
     pub fn validate_destination(&self, to: u32) -> Result<(), Error> {
@@ -157,6 +166,24 @@ impl Link {
         location: &mut Location,
     ) -> Result<Reception, Error> {
         let mut scratch = [0; MAX_DATA];
+        if let Some(session) = &mut self.aircraft {
+            let (header, hash) = mesh::Header::parse(raw)?;
+            if hash == session.hash {
+                // Router::receive can allocate an ACK before returning the inbox.
+                if !header.want_ack
+                    && !header.via_mqtt
+                    && header.to == self.local
+                    && self.media.as_ref().is_some_and(|m| m.node == header.from)
+                    && let Some(packet) = session
+                        .router
+                        .receive(now, &mut self.ids, raw, &mut scratch)?
+                        .inbox
+                {
+                    session.adapter.receive(location.time(now), &packet);
+                }
+                return Ok(Reception::default());
+            }
+        }
         let received = self.router.receive(now, &mut self.ids, raw, &mut scratch)?;
         self.expire(now);
         let mut result = Reception {
@@ -250,6 +277,11 @@ impl Link {
                 Err(mesh::Error::QueueFull) => {}
                 Err(error) => return Err(error.into()),
             }
+        }
+        if let Some(session) = &mut self.aircraft
+            && let Some(frame) = session.poll(location.time(now), &mut self.ids)?
+        {
+            return Ok(Some(Output::Transmit(frame)));
         }
         if let Some(media) = &mut self.media
             && let Some(packet) = media.notes.poll(now, &mut [0; finch_voice::MAX_PACKET])

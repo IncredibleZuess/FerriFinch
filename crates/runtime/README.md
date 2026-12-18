@@ -85,14 +85,54 @@ fn tick(app: &mut App, ms: u64, send_now: impl FnOnce(&[u8]),
 - Report `audio(state)` and `status(battery_percent, phone)`. Pass `app.ui()`
   to `finch_ui::board::present` after each batch.
 
+## Aircraft overlay
+
+Configure the [bridge](../aircraft/README.md) and pass its node number as
+`image_peer` to `connect`. Use distinct local and peer IDs from 10 through
+0xfffffffe. Leave the primary channel unchanged. The bridge is also the
+trusted peer for FF1 and FV1 on the primary.
+
+1. On entry to BLE pairing, call `app.cancel_aircraft()`. Discard pending
+   keyboard events and give the pairing prompt priority. Suppress all local
+   commands while pairing.
+2. On the normal map, pass local keys to `app.aircraft_key(now_ms, key)`
+   before any shortcut, logging, phone or text handler. If it returns true,
+   consume the key and mark the display dirty. Route other keys as usual.
+3. After the pairing check and before drawing the normal UI, call
+   `app.draw_aircraft(frame, now_ms)?`. If it returns true, flush that frame
+   without other overlays. Redraw on input, reception and once per second.
+4. Keep feeding `gnss`, `receive` and `poll` while the overlay is hidden.
+   Call `radio_off` on disconnect or RF revocation. Regenerate the firmware
+   lockfile when first adding the runtime dependency on `finch-aircraft`.
+
+Press **A** on the map. Enter 32 hexadecimal digits for a separate,
+random 16-byte FinchAir key on the local keyboard. Backspace edits the
+masked input. Enter confirms the key without sending. The runtime rejects
+all-zero keys, the indexed public key prefix and a primary hash collision.
+Never provision this key through BLE, settings or the firmware image.
+
+Press **Enter** in the aircraft view to request one snapshot with fresh
+[active RMC time](../geo/README.md#connect-the-cap). Up and Down change
+the radius, initially 50 km. Escape closes the overlay and cancels unsent
+work. A confirmed key lasts until Delete in the aircraft view or radio
+disconnect. Both discard the session. Opening the view never changes
+position sharing. **Never use these plots for navigation.**
+
+The secondary uses a zero-hop router with no relay, retries or ACKs. It
+shares the primary's reserved packet IDs and airtime limit. Only the
+configured peer's unicast reply can populate the view. No secondary
+payload reaches the phone. Channel encryption does not authenticate the
+sender. Queued intent expires after 30 seconds or on UTC loss. A sent
+request waits up to 30 seconds. No refresh triggers another request.
+
 ## Limits
 
 The scheduler spaces start times by ten times the rounded-up LongFast airtime
 of each actual frame. This includes ACKs, retries and optional relays. The board
 must enforce any stricter airtime or access rules before polling for TX.
-The last argument of `connect` enables controlled relaying. New packets start
-with two hops. Responses take priority over retries, text, voice notes, images
-and position.
+The last argument of `connect` enables controlled relaying. New primary packets
+start with two hops. Responses take priority over retries, text, aircraft
+requests, voice notes, images and position.
 
 FV1 uses PRIVATE_APP without a mesh ACK. Each note reserves one increasing
 ID from `PacketIds`. Each fragment, retry and receipt uses a fresh mesh ID.
@@ -121,14 +161,15 @@ cargo +esp build --locked --release -Zbuild-std=core --target xtensa-esp32s3-non
 cargo +esp rustc --locked --release -Zbuild-std=core --target xtensa-esp32s3-none-elf -- -Zprint-type-sizes --emit=asm
 ```
 
-The Xtensa release layout reserves 8,480 bytes per app. This includes 2,824
-for the UI, 576 for location and 5,048 for the link. The link includes 1,680
-for routing, 1,264 for images and 880 for notes. Keep the app and the
-separate 64,800-byte RGB565 framebuffer in static storage. Check the assembly
+The Xtensa release layout reserves 8,912 bytes per app. This includes 2,824
+for the UI, 600 for location, 24 for the overlay and 5,432 for the link.
+The link includes 1,680 for routing, 1,264 for images, 880 for notes and
+376 for aircraft. Keep the app and the separate 64,800-byte RGB565 framebuffer
+in static storage. Check the assembly
 `entry` instructions when budgeting stack. Individual frames here used
-4,720 bytes for `connect`, 2,896 for `new`, 1,760 for `receive` and 1,936 for
-`poll`. Callers, callees and interrupts need additional space. Measure stack
-peaks on the linked board firmware.
+4,720 bytes for `connect`, 2,896 for `new`, 1,872 for `receive`, 2,496 for
+`poll` and 416 for `aircraft_key`. Callers, callees and interrupts need additional
+space. Measure stack peaks on the linked board firmware.
 Host tests simulate packet loss and inspect rendered pixels.
 Physical throughput, airtime, stock-node interoperability and simultaneous
 peripheral load still need hardware.
