@@ -237,3 +237,9 @@ impl<'a> Session<'a> {
         }
     }
 }
+
+#[cfg(target_arch = "xtensa")]
+pub mod ble;
+
+#[cfg(any(target_arch = "xtensa", test))]
+mod gatt;
