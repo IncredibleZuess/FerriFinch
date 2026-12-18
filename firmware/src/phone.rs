@@ -86,10 +86,10 @@ impl Identity {
             },
             peers: &[],
             firmware_version: build,
-            channels: &[""],
+            channels: &["LongFast"],
             region: 0,
             modem_preset: 0,
-            hop_limit: 3,
+            hop_limit: 2,
             tx_enabled: false,
         }
     }
@@ -102,6 +102,17 @@ pub enum Link {
     Disconnected,
     Pairing(u32),
     Live,
+}
+
+static RADIO: Signal<CriticalSectionRawMutex, (u32, bool)> = Signal::new();
+
+pub fn radio(region: Option<finch_radio::Region>, connected: bool) {
+    let region = match region {
+        None => 0,
+        Some(finch_radio::Region::Us) => 1,
+        Some(finch_radio::Region::Eu868) => 3,
+    };
+    RADIO.signal((region, connected));
 }
 
 pub static LINK: Signal<CriticalSectionRawMutex, Link> = Signal::new();
@@ -120,7 +131,13 @@ impl Bridge {
     }
 
     pub fn service(&mut self, session: &mut Session<'_>) {
+        if let Some((region, connected)) = RADIO.try_take() {
+            session.set_radio(region, connected);
+        }
         if !session.is_live() {
+            if self.live {
+                self.reset(Link::Disconnected);
+            }
             return;
         }
         if !self.live {
@@ -262,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_device_identity_and_receive_only_profile() {
+    fn stable_device_identity_and_radio_disabled_at_boot() {
         let mac = [0; 6];
         let id = Identity::from_mac(&mac);
         let other = Identity::from_mac(&[1; 6]);
@@ -276,6 +293,8 @@ mod tests {
         assert_eq!(profile.local.num, id.node);
         assert!(profile.local.position.is_none());
         assert!(!profile.tx_enabled);
+        assert_eq!(profile.hop_limit, 2);
+        assert_eq!(profile.channels, &["LongFast"]);
     }
 
     #[test]
@@ -303,6 +322,18 @@ mod tests {
         bridge.service(&mut session);
         assert!(matches!(LINK.try_take(), Some(Link::Live)));
         assert_eq!(COMMANDS.stats().depth, 4);
+        radio(Some(finch_radio::Region::Eu868), true);
+        bridge.service(&mut session);
+        assert_eq!(
+            &session.read().unwrap()[..],
+            &[42, 10, 50, 8, 8, 1, 56, 3, 64, 2, 72, 1]
+        );
+        radio(Some(finch_radio::Region::Us), false);
+        bridge.service(&mut session);
+        assert_eq!(
+            &session.read().unwrap()[..],
+            &[42, 8, 50, 6, 8, 1, 56, 1, 64, 2]
+        );
         session.write(text).unwrap();
         bridge.service(&mut session);
         let packet = COMMANDS.try_receive().unwrap();

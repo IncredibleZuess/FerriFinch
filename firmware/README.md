@@ -61,45 +61,90 @@ separate parts of a SHA-256 digest of the eFuse MAC. These are stable,
 public identifiers. Truncation can cause collisions. Serial diagnostics
 omit identifiers, packet contents, panic details and passkeys.
 
-## Try the local controls
+The [cap board](../crates/cap/README.md) owns the app, SPI3 radio and
+[provisioning](../crates/provision/README.md) on CPU0. GPIO12 holds the SD
+card deselected. A UART1 task reads GPIO15 and queues eight GNSS sentences.
+`Board::service` checks controls before dispatch and at 20 ms intervals
+during radio waits. The callback drains GNSS, takes at most one key and
+one phone command, checks audio results and awaits LCD DMA on redraw.
+A queued transmission can wait for the current three-second receive window.
 
-- Type a message and press **Enter**. **RF LOOP** echoes it locally.
-  **Esc** cancels a draft. **Tab** cycles through setup, image, map and audio.
-- The [phone API](../crates/phone/README.md) reports TX disabled. Enter
-  the six digits shown on the device into the phone. The pairing signal
-  bypasses the keyboard queue, requests audio stop and hides the draft.
-  **BLE ON** indicates authenticated config sync.
-- Setup reserves **C** and **P** for the cap and peer controls. A save
-  reports storage unavailable. Applying a region change stops loopback
-  until reboot. The build has no cap, GNSS or persistent settings driver.
-- On Audio, **R** records one second with Pipit LPC10 half-rate.
-  **P** plays the last complete clip. **V** is reserved for sending.
-  Initial settings are 18 dB microphone gain and 80% speaker volume.
-- Press **S** just before the Robot36 leader. The decoder streams up to
-  45 seconds of mono input. On success, press **Esc**, then **Tab** twice
-  to view the thumbnail. No clip plays or transmits automatically.
-- **Enter** stops an operation. **Esc** and **Tab** also stop it on exit.
-  If microphone shutdown fails twice, the device disables audio and
-  warns that the microphone may remain on. Power off the device.
+`Session::key` handles saves. With `Board::defer_saves`, flash commits run
+outside the callback and active RF operations. Input stays queued until
+completion. The firmware opens `Store` with `multicore_auto_park()` because
+the default flash policy rejects writes while CPU1 runs. Flash operations
+can interrupt audio and delay BLE. Verify this on hardware.
 
-## Attach the remaining owners
+## Start offline
 
-1. Restore confirmed settings with `App::new` in `init_app`. In `screen`,
-   finish each save with `app.persisted(save, success)` before the next key.
-   Keep the failure result until the write is durable.
-2. Use `identity.node` before moving the identity to BLE. Update
-   `Identity::profile` with the effective radio configuration. Call
-   `app.connect` only after cap initialization and durable ID reservation.
-3. Before polling, feed `app.gnss(now, bytes)` and `app.receive(now, raw)`.
-   For a live phone, pass the accepted reception to
-   `phone::incoming(rx)` and queue the result with `BLE.try_send`.
-   Handle receipts and dropped responses separately. The reverse path
-   accepts only primary-channel text without response requests. The runtime
-   assigns IDs, hops and ACK policy. Phone positions never enter the mesh.
-4. Dispatch `Output::Transmit(frame)` immediately in the poll match.
-   On failure, call `app.radio_off(true)`. Never queue the frame for later.
-5. Replace the reserved key arms in `Panel::key`. Use `panel.note.as_ref()`
-   for an explicit send. Keep incoming notes idle until playback is requested.
+Every boot starts with the cap in reset and GNSS sharing off.
+A saved region and oscillator can reserve a fresh batch of 256 packet IDs
+at boot. They never authorize the radio. The firmware uses only the
+[dedicated ffprefs partition](../crates/storage/README.md#isolation-and-recovery).
+It never formats the partition or saves to shared NVS. Missing or incompatible
+storage starts local loopback with saves and RF disabled. A failed save
+leaves RF unavailable. Restart after investigating the storage error.
+Keep hybrid firmware away from native data because it can auto-format this partition.
+Loss of packet ID history risks nonce reuse with the same sender and key.
+
+**Tab** cycles through Setup, Image, Map, Audio and Messages.
+**Esc** exits a prompt or returns to Messages. It discards a draft in Compose.
+Type a message and press **Enter**. **RF LOOP** echoes locally. **RF OFF**
+keeps the draft. With RF enabled, keyboard messages broadcast on LongFast.
+A queued message can still fail.
+
+## Authorize the radio
+
+**LongFast is public.** Anyone with the default key can read or forge
+texts, locations, media and acknowledgements. The peer ID filters traffic
+without authenticating its sender. Attach an antenna and check the
+[hardware and regional settings](../crates/radio/README.md) before enabling RF.
+The firmware uses two hops and disables relaying. It spaces transmissions
+by ten times the calculated airtime. It cannot enforce all local access
+rules or track airtime across reboots.
+
+1. In Setup, select the region with **Left** or **Right**. Press **Enter**
+   to save. Choose only a permitted region. **Up** and **Down** select
+   the region, GPS sharing or brightness.
+2. For images or voice, press **P**. Enter the other device's eight hex
+   digits without the exclamation mark. Press **Enter** to select or
+   **Delete** to clear. The overlay also shows your local ID. A peer
+   change stops RF and discards pending transfers. The peer lasts one boot.
+3. Press **C**. Confirm your cap's oscillator before choosing **1** for
+   1.8 V TCXO, **3** for 3.0 V TCXO or **X** for a passive crystal.
+   Wrong voltage can damage hardware. If uncertain, press **Esc**.
+4. Read the warning and saved region. Only then press **Y** to authorize.
+   RF can now send automatic acknowledgements and retries. Press **C**
+   then **0** to disable and clear the saved clock. After a region change,
+   peer change, radio fault or ID exhaustion, authorize again.
+5. To broadcast full coordinates, enable GPS sharing after connecting and
+   press **Enter**. Sharing requires a fresh local fix and runs at most once
+   every five minutes. Disconnect clears consent. On Map, press **Enter**
+   to refresh and **Up** or **Down** to zoom.
+
+## Audio and images
+
+- On Audio, press **R** to record one second of Pipit LPC10 half-rate
+  speech. Initial microphone gain is 18 dB and speaker volume is 80%.
+  Press **P** to play. Only **V** sends a local recording to the selected
+  peer. A received note replaces the clip and waits for **P**. Longer
+  notes can receive a transport receipt but cannot play on this build.
+- Press **S** before a Robot36 leader. Capture runs for up to 45 seconds.
+  After decoding, press **Esc** and then **Tab** twice to view the thumbnail.
+  Press **Enter** on Image to send a complete 96 by 48 bitmap via FF1.
+  Both media formats require a compatible FerriFinch peer.
+- Press **Enter** to stop audio. **Esc** and **Tab** also stop it on exit.
+  If the device warns that the microphone may remain on, power it off.
+
+## Pair a phone
+
+Enter the six digits on the display into the phone. Pairing hides the
+draft, cancels setup prompts, requests audio stop and discards queued keys.
+**BLE ON** indicates authenticated sync. The [phone API](../crates/phone/README.md)
+reports the saved region and current TX permission. It omits channel keys.
+Only accepted mesh texts and positions reach the linked phone.
+Only primary-channel text without a response request can enter the mesh
+from the phone. Phone GPS never enters the radio queue.
 
 ## Startup link layout
 
@@ -121,50 +166,53 @@ and recheck the section mapping after toolchain changes.
 
 ## Runtime budgets
 
-Run `cargo test --locked` here with host Rust. The tests cover offline editing,
-send results, pairing format, queue overload, cancellation, session sync
-and retries in both directions.
+Run `cargo test --locked` in this directory with host Rust. Tests exercise
+keyboard input and rendered frames, simulated flash and RF, reboot and
+peer changes, FF1 targeting, explicit voice send and playback, queue
+overload, pairing and live phone configuration.
 
-| Inbox | Consumer | Slots | Static bytes including counters |
-| --- | --- | ---: | ---: |
-| RADIO | SX1262 owner | 8 | 84 |
-| UI | keyboard input to main | 16 | 116 |
-| STORAGE | storage owner | 4 | 68 |
-| GNSS | position parser | 2 | 60 |
-| BLE | phone transport | 4 | 1108 |
-| COMMANDS | App in main | 4 | 1076 |
+The linked release uses these static buffers. The GNSS queue evicts the
+oldest sentence on overflow. Other inboxes reject the newest item.
 
-RADIO, STORAGE and GNSS reserve notification IDs for future drivers.
-The LCD frame uses 66,156 static bytes. The app cell uses 7,608 bytes.
-The audio control uses 1,008 bytes and holds one command through result
-collection. Stop bypasses that slot. The PCM cell uses 32,002 bytes for
-up to two seconds of playback. The two DMA buffers use 8,192 bytes.
-Trouble reserves 8,212 bytes for its default packet pool.
-
-The linked release reserves 23,016 bytes for CPU0's stack and 24,576
-for CPU1. The largest individual frames include BLE task initialization
-at 10,880 bytes and `init_app` at 7,648. Keep these calls separate.
-These are frame sizes from Xtensa `entry` instructions. Callers, nested
-calls and interrupts consume additional space.
+| Buffer | Slots | Static bytes |
+| --- | ---: | ---: |
+| Keyboard to main | 16 | 116 |
+| GNSS sentences | 8 | 1,320 |
+| BLE to phone | 4 | 1,108 |
+| Phone commands | 4 | 1,076 |
+| LCD frame | 1 | 66,156 |
+| Audio control | 1 | 1,008 |
+| One-second PCM | 1 | 16,002 |
+| Audio DMA | 2 | 8,192 |
+| Trouble packet pool | 16 | 8,212 |
 
 | Task pool | Static bytes |
 | --- | ---: |
-| Main | 1,088 |
+| Main including board and app | 11,792 |
 | BLE | 10,880 |
-| Heartbeat | 96 |
+| Heartbeat | 88 |
+| GNSS | 264 |
 | Audio | 3,376 |
 | Keyboard | 1,056 |
 
-Check task pools and stacks again after integration. The second symbol
-column is hexadecimal. Use the difference between CPU0 stack symbols
-and the configured CPU1 stack length. The ELF includes alias reservations
-and the stack in its aggregate BSS count.
+The ELF reserves 32,744 bytes for CPU0's stack and 24,576 for CPU1.
+On CPU0, the main poll frame uses 2,768 bytes. It calls `init_board`
+at 17,120 bytes, which calls `App::new` at 2,896 bytes. Their sum is
+22,784 bytes. Keep board construction separate from BLE task initialization
+at 10,880 bytes and `App::connect` at 10,192 bytes. These figures come
+from Xtensa `entry` instructions. Other calls, executor overhead and
+interrupts consume additional space. Only hardware can establish peak use.
+
+Recheck the release ELF after source, compiler or dependency changes.
+The second symbol column is hexadecimal. Subtract the CPU0 stack symbols
+and use the configured CPU1 stack length. Aggregate BSS includes alias
+reservations and the stack.
 
 ```sh
 elf=target/xtensa-esp32s3-none-elf/release/finch-boot
-grep -E 'finch_boot::(runtime::[A-Z]+|audio::[A-Z]+|phone::LINK|FRAME|.*POOL|.*HEAP|.*STACK|.*APP)$|DEFAULT_POOL$|_stack_(start|end)_cpu0$|::start::BUFFER$' "$elf.symbols"
+grep -E 'finch_(boot|cap)::(runtime::[A-Z]+|audio::[A-Z]+|phone::LINK|FRAME|GNSS|.*POOL|.*HEAP|.*STACK)$|DEFAULT_POOL$|_stack_(start|end)_cpu0$|::start::BUFFER$' "$elf.symbols"
 xtensa-esp-elf-size -A "$elf"
-xtensa-esp-elf-objdump -dC "$elf" | grep -A1 -E 'finch_boot::.*(poll|write_in_place.*|init_app)>:$'
+xtensa-esp-elf-objdump -dC "$elf" | grep -A1 -E 'finch_boot::.*(poll|write_in_place.*|init_board)>:$|finch_runtime::App>::(new|connect)>:$'
 ```
 
 The BLE controller and RTOS share a 96 KiB internal heap, following
@@ -179,13 +227,11 @@ and await I/O. Dropping a pending receive leaves the item queued.
 `cancel_pending()` returns the number discarded and leaves dispatched
 work with the consumer.
 
-The display checks commands and audio results after each key or link
-change and after 25 ms of idle time. It refreshes the battery on redraw
-and at least once a second while idle. The heartbeat reports one inbox per tick.
+The display samples the battery on redraw and refreshes once a second
+while idle. The heartbeat reports one inbox per tick.
 `stats()` returns depth, high-water mark, rejection and
 cancellation counts and the largest CPU0 stack sample in bytes.
-Dispatch samples the stack automatically. Call `sample_stack()` inside
-deep handler paths too. Zero means no sample. Samples include shared
+Keyboard, BLE and phone command dispatch sample the stack. Zero means no sample. Samples include shared
 executor frames and can miss peaks between calls.
 
 ## Pending board checks
@@ -195,7 +241,8 @@ Verify keyboard editing, battery and brightness. Check capture, repeated
 playback, clipping, cancellation and Robot36 reception during BLE traffic.
 Measure both cores' stack peaks, heap use and input latency. Test pairing, reconnect,
 resync and prompt clearing without recording the code.
-With all owners attached, run simultaneous traffic. Exceed each capacity
+Verify radio exchange, GNSS freshness, flash recovery and launcher return.
+Run simultaneous traffic. Exceed each capacity
 and stop the burst. Record stack samples and queue high-water marks. Confirm that rejection counts
 increase, queues drain, new work completes and heartbeat uptime continues
 without a reset.

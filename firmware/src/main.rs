@@ -5,8 +5,8 @@ mod audio;
 
 use cardputer_adv::{Backlight, Battery, Frame, FrameDisplay, Percent};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either3, select3};
 use embassy_time::{Instant, Timer};
+use embedded_storage::nor_flash::NorFlash;
 use esp_hal::{
     clock::CpuClock,
     efuse,
@@ -16,13 +16,16 @@ use esp_hal::{
 };
 use esp_println::println;
 use esp_rtos::embassy::Executor;
+use esp_storage::FlashStorage;
 use finch_boot::{
     panel::{self, Panel, Request},
     phone::{Bridge, Identity, LINK, Link},
-    runtime::{BLE, COMMANDS, GNSS, Inbox, RADIO, STORAGE, UI},
+    runtime::{BLE, COMMANDS, Inbox, UI},
 };
+use finch_cap::{Board, Cap, Event, Ingress, Pins, gnss_task, receiver};
 use finch_phone::{Session, ble};
-use finch_runtime::{App, Output};
+use finch_provision::{Provision, Store};
+use finch_runtime::Output;
 use finch_ui::{Connection, board};
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -30,6 +33,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 const BUILD: &str = env!("FINCH_BUILD_ID");
 static NATIVE: &[u8; 29] = b"FerriFinch native v1\0ffprefs\0";
+static GNSS: Ingress = Ingress::new();
 static FRAME: ConstStaticCell<Frame> = ConstStaticCell::new(Frame::new());
 
 #[panic_handler]
@@ -51,6 +55,35 @@ async fn main(spawner: Spawner) -> ! {
     let board = cardputer_adv::board_pins!(p);
     let (display, light) = cardputer_adv::frame_display(board.display, p.DMA_CH1).expect("LCD");
     let identity = Identity::from_mac(efuse::base_mac_address().as_bytes());
+    let local = identity.node;
+    let cap = Cap::new(Pins {
+        spi: p.SPI3,
+        sck: p.GPIO40,
+        miso: p.GPIO39,
+        mosi: p.GPIO14,
+        nss: p.GPIO5,
+        reset: p.GPIO3,
+        busy: p.GPIO6,
+        dio1: p.GPIO4,
+        sd_cs: p.GPIO12,
+    })
+    .expect("SPI3");
+    let mut panel = Panel::new(local);
+    match receiver(p.UART1, p.GPIO15) {
+        Ok(rx) => spawner.spawn(gnss_task(rx, &GNSS).unwrap()),
+        Err(_) => panel.notice = Some("GNSS unavailable"),
+    }
+    let mut store = Store::open(FlashStorage::new(p.FLASH).multicore_auto_park());
+    let provision = store
+        .as_mut()
+        .ok()
+        .and_then(|store| Provision::boot(store).ok());
+    if provision.is_none() {
+        panel.notice = Some("No storage   Local only   No saves");
+    }
+    let mut device = init_board(cap, provision);
+    device.defer_saves();
+    finch_boot::phone::radio(device.session().settings().region, false);
     spawner.spawn(heartbeat().unwrap());
     spawner.spawn(phone(p.BT, identity).unwrap());
     // Keep synchronous speech coding off the BLE executor. The keyboard
@@ -64,7 +97,23 @@ async fn main(spawner: Spawner) -> ! {
             spawner.spawn(audio::run(board.audio, bus).unwrap());
         })
     });
-    screen(cardputer_adv::battery(board.battery), display, light).await
+    screen(
+        &mut device,
+        panel,
+        cardputer_adv::battery(board.battery),
+        display,
+        light,
+    )
+    .await
+}
+
+// Keep the board constructor off the BLE initialization and RF dispatch stacks.
+#[inline(never)]
+fn init_board<'a>(
+    cap: Cap,
+    provision: Option<Provision<'a, FlashStorage<'static>>>,
+) -> Board<'a, FlashStorage<'static>, Cap> {
+    Board::new(cap, provision).expect("cap reset")
 }
 
 #[embassy_executor::task]
@@ -95,91 +144,127 @@ async fn keyboard(bus: &'static cardputer_adv::I2cBus, interrupt: GPIO11<'static
     }
 }
 
-// Keep the App constructor's stack frame out of BLE task initialization.
-#[inline(never)]
-fn init_app() -> &'static mut App {
-    static APP: StaticCell<App> = StaticCell::new();
-    APP.init_with(App::default)
-}
-
-async fn screen(mut battery: Battery, mut display: FrameDisplay, mut light: Backlight) -> ! {
+async fn screen<F: NorFlash>(
+    device: &mut Board<'_, F, Cap>,
+    mut panel: Panel,
+    mut battery: Battery,
+    mut display: FrameDisplay,
+    mut light: Backlight,
+) -> ! {
     let frame = FRAME.take();
-    let app = init_app();
-    let mut panel = Panel::default();
     let mut link = Link::Unavailable;
     panel::prompt(frame, "FerriFinch", BUILD).unwrap();
     display.flush(frame).await.unwrap();
     Timer::after_millis(800).await;
     let mut refresh = 0;
+    let mut saving = false;
     loop {
-        let mut dirty = false;
-        let key = match select3(LINK.wait(), UI.receive(), Timer::after_millis(25)).await {
-            Either3::First(state) => {
-                if matches!(state, Link::Pairing(_)) {
-                    audio::submit(Request::Stop);
+        let mut change = None;
+        let event = device
+            .service(async |session| {
+                let now = Instant::now().as_millis();
+                let mut dirty = now >= refresh || (saving && !session.saving());
+                if let Some(state) = LINK.try_take() {
+                    if matches!(state, Link::Pairing(_)) {
+                        audio::submit(Request::Stop);
+                        panel.console.cancel();
+                    }
+                    if matches!(link, Link::Pairing(_)) || matches!(state, Link::Pairing(_)) {
+                        UI.cancel_pending();
+                    }
+                    link = state;
+                    dirty = true;
                 }
-                if matches!(link, Link::Pairing(_)) || matches!(state, Link::Pairing(_)) {
+                GNSS.drain(session.app());
+                dirty |= audio::update(&mut panel, session.app());
+                dirty |= panel.notes(session.app());
+                if !matches!(link, Link::Pairing(_))
+                    && !session.saving()
+                    && let Some(key) = UI.try_receive()
+                {
+                    UI.sample_stack();
+                    change = panel.key(session, now, key, audio::submit);
+                    dirty = true;
+                }
+                finch_boot::phone::radio(session.settings().region, session.connected());
+                if matches!(link, Link::Live)
+                    && let Some(packet) = COMMANDS.try_receive()
+                {
+                    COMMANDS.sample_stack();
+                    if finch_boot::phone::outgoing(session.app(), &packet).is_err() {
+                        panel.notice = Some("Phone request rejected");
+                        dirty = true;
+                    }
+                }
+                if !dirty {
+                    return;
+                }
+                saving = session.saving();
+                refresh = now + 1000;
+                let connection = match link {
+                    Link::Unavailable => Connection::Unavailable,
+                    Link::Live => Connection::Connected,
+                    _ => Connection::Disconnected,
+                };
+                let app = session.app();
+                app.status(Some(battery.percent().get()), connection);
+                let reviewing = panel.console.reviewing();
+                panel.draw(app, link, frame).unwrap();
+                display.flush(frame).await.unwrap();
+                light
+                    .set_brightness(Percent::new(app.ui().settings().brightness))
+                    .unwrap();
+                if reviewing {
+                    // Discard keys typed before the hardware warning was visible.
                     UI.cancel_pending();
                 }
-                link = state;
-                dirty = true;
-                None
-            }
-            Either3::Second(key) => Some(key),
-            Either3::Third(()) => None,
-        };
-        let now = Instant::now().as_millis();
-        if let Some(key) = key
-            && !matches!(link, Link::Pairing(_))
-        {
-            if let Some(save) = panel.key(app, now, key, audio::submit) {
-                // Replace with the durable storage result before taking the next key.
-                app.persisted(save, false);
-                panel.notice = Some("Not saved   Storage unavailable");
-            }
-            dirty = true;
+            })
+            .await;
+        if !matches!(event, Ok(Event::Idle)) {
+            refresh = 0;
         }
-        dirty |= audio::update(&mut panel, app);
-        if matches!(link, Link::Live)
-            && let Some(packet) = COMMANDS.try_receive()
-        {
-            COMMANDS.sample_stack();
-            if finch_boot::phone::outgoing(app, &packet).is_err() {
-                panel.notice = Some("Phone request rejected");
-                dirty = true;
+        match event {
+            Ok(Event::Received(_, rx)) => {
+                if let Some(receipt) = &rx.receipt {
+                    panel.notice = Some(if receipt.error == 0 {
+                        "Message acknowledged"
+                    } else {
+                        "Message rejected"
+                    });
+                }
+                if rx.dropped_response {
+                    panel.notice = Some("Reply queue full   Response lost");
+                }
+                if matches!(link, Link::Live)
+                    && !LINK.signaled()
+                    && let Some(packet) = finch_boot::phone::incoming(rx)
+                    && BLE.try_send(packet).is_err()
+                {
+                    panel.notice = Some("Phone queue full   Update lost");
+                }
             }
-        }
-        // Feed app.gnss(now, bytes) and app.receive(now, raw) before polling.
-        let notice = match app.poll(now) {
-            Ok(None) => None,
-            Ok(Some(Output::Transmit(_))) | Err(_) => {
-                // Dispatch immediately once the cap is attached. Never retain a frame.
-                app.radio_off(true);
-                Some("Radio unavailable")
+            Ok(Event::Runtime(output)) => {
+                panel.notice = Some(match output {
+                    Output::TimedOut(_) => "No acknowledgement",
+                    Output::ImageDelivered => "Image acknowledged",
+                    Output::ImageIncomplete { .. } => "Image incomplete",
+                    Output::Transmit(_) => unreachable!("Board owns transmission"),
+                })
             }
-            Ok(Some(Output::TimedOut(_))) => Some("No acknowledgement"),
-            Ok(Some(Output::ImageDelivered)) => Some("Image acknowledged"),
-            Ok(Some(Output::ImageIncomplete { .. })) => Some("Image incomplete"),
-        };
-        if notice.is_some() {
-            panel.notice = notice;
-            dirty = true;
+            Ok(Event::Idle) => {
+                if let Some(change) = change {
+                    panel.apply(device, change).await;
+                    refresh = 0;
+                }
+            }
+            Ok(Event::Sent) => {}
+            Err(error) => panel.notice = Some(panel::error_message(error)),
         }
-        if !dirty && now < refresh {
-            continue;
+        let session = device.session();
+        if !session.connected() {
+            panel.console.revoke();
         }
-        refresh = now + 1000;
-        let connection = match link {
-            Link::Unavailable => Connection::Unavailable,
-            Link::Live => Connection::Connected,
-            _ => Connection::Disconnected,
-        };
-        app.status(Some(battery.percent().get()), connection);
-        panel.draw(app, link, frame).unwrap();
-        display.flush(frame).await.unwrap();
-        light
-            .set_brightness(Percent::new(app.ui().settings().brightness))
-            .unwrap();
+        finch_boot::phone::radio(session.settings().region, session.connected());
     }
 }
 
@@ -188,9 +273,6 @@ async fn heartbeat() {
     loop {
         for report in [
             || report("ui", &UI),
-            || report("radio", &RADIO),
-            || report("storage", &STORAGE),
-            || report("gnss", &GNSS),
             || report("ble", &BLE),
             || report("commands", &COMMANDS),
         ] {

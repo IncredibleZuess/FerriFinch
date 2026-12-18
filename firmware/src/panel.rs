@@ -10,7 +10,11 @@ use embedded_graphics::{
     primitives::Rectangle,
     text::{Baseline, Text},
 };
-use finch_runtime::{App, Command, Save};
+use embedded_storage::nor_flash::NorFlash;
+use finch_cap::{Board, Clock, Error, Radio, Session};
+use finch_console::{Action, Console};
+use finch_mesh::Channel;
+use finch_runtime::{App, Command, Error as AppError, NoteResult};
 use finch_ui::{Audio, Key, Screen};
 use finch_voice::Note;
 use heapless::{String, format};
@@ -22,9 +26,8 @@ pub enum Request<'a> {
     Stop,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 enum Mode {
-    #[default]
     Unavailable,
     Ready,
     Active,
@@ -32,17 +35,66 @@ enum Mode {
     ShutdownFault,
 }
 
-#[derive(Default)]
+pub enum RadioChange {
+    Enable(Clock),
+    Disable,
+}
+
+enum Clip {
+    Recorded(Note),
+    Received(Note),
+}
+
 pub struct Panel {
+    local: u32,
+    pub console: Console,
     mode: Mode,
-    pub note: Option<Note>,
+    clip: Option<Clip>,
     pub notice: Option<&'static str>,
 }
 
 impl Panel {
+    pub fn new(local: u32) -> Self {
+        Self {
+            local,
+            console: Console::new(local),
+            mode: Mode::Unavailable,
+            clip: None,
+            notice: None,
+        }
+    }
+
+    pub fn recorded(&mut self, note: Note) {
+        self.clip = Some(Clip::Recorded(note));
+    }
+
+    pub fn notes(&mut self, app: &mut App) -> bool {
+        let result = app.take_note_result();
+        if let Some(result) = &result {
+            self.notice = Some(match result {
+                NoteResult::Delivered => "Voice acknowledged",
+                NoteResult::Incomplete { .. } => "Voice incomplete   V retry",
+            });
+        }
+        if self.mode != Mode::Ready {
+            return result.is_some();
+        }
+        let Some(note) = app.take_received_note() else {
+            return result.is_some();
+        };
+        if note.samples() > finch_voice::RATE {
+            self.notice = Some("Voice too long   1 second maximum");
+        } else {
+            self.clip = Some(Clip::Received(note));
+            self.ready(app);
+            self.notice = Some("Voice received   Audio > P play");
+        }
+        true
+    }
+
     pub fn ready(&mut self, app: &mut App) {
         self.mode = Mode::Ready;
-        app.audio(if self.note.is_some() {
+        app.audio(if self.clip.is_some() {
             Audio::Recorded
         } else {
             Audio::Idle
@@ -55,12 +107,13 @@ impl Panel {
     }
 
     pub fn draw<D: DrawTarget<Color = Rgb565>>(
-        &self,
+        &mut self,
         app: &App,
         link: Link,
         frame: &mut D,
     ) -> Result<(), D::Error> {
         if let Link::Pairing(value) = link {
+            self.console.cancel();
             let title = if self.mode == Mode::ShutdownFault {
                 "Mic fault! Power off"
             } else {
@@ -68,7 +121,10 @@ impl Panel {
             };
             return prompt(frame, title, &digits(value));
         }
-        app.ui().draw(frame)?;
+        self.console.draw(app.ui(), frame)?;
+        if self.console.is_open() && self.mode != Mode::ShutdownFault {
+            return Ok(());
+        }
         if let Some(hint) = self.hint(app.ui().screen()) {
             frame.fill_solid(
                 &Rectangle::new(Point::new(0, 118), Size::new(240, 17)),
@@ -93,43 +149,83 @@ impl Panel {
             return self.notice;
         }
         match screen {
-            Screen::Settings => Some("C/P reserved   Enter apply   Tab image"),
             Screen::Audio if self.mode == Mode::Listening => Some("Robot36 listening   Enter stop"),
-            Screen::Audio if self.mode == Mode::Ready => {
-                Some("S Robot36   V send (off)   Tab exit")
-            }
+            Screen::Audio if self.mode == Mode::Ready => Some(match self.clip {
+                Some(Clip::Recorded(_)) => "S Robot36   V send voice   Tab exit",
+                Some(Clip::Received(_)) => "Received   S Robot36   Tab exit",
+                None => "S Robot36   Tab exit",
+            }),
             _ => None,
         }
     }
 
-    pub fn key(
+    pub fn key<F: NorFlash>(
         &mut self,
-        app: &mut App,
+        session: &mut Session<'_, F>,
         now: u64,
         key: Key,
         submit: impl FnOnce(Request<'_>) -> bool,
-    ) -> Option<Save> {
+    ) -> Option<RadioChange> {
         self.notice = None;
-        let request = match (app.ui().screen(), key) {
-            (Screen::Settings, Key::Char('c' | 'C' | 'p' | 'P')) => {
-                self.notice = Some("Setup overlay unavailable");
+        let screen = session.ui().screen();
+        let peer = self.console.peer();
+        match self.console.key(screen, key) {
+            Action::Pass => {}
+            Action::Handled => return None,
+            Action::Peer(next) => {
+                if next != peer {
+                    session.disconnect();
+                    self.console.revoke();
+                    self.notice = Some("Peer changed   C to authorize RF");
+                }
                 return None;
             }
+            Action::Radio(clock) => {
+                session.disconnect();
+                return match clock {
+                    None => Some(RadioChange::Disable),
+                    Some(clock) if session.settings().region.is_some() => {
+                        Some(RadioChange::Enable(clock))
+                    }
+                    Some(_) => {
+                        self.console.revoke();
+                        self.notice = Some("Choose region   Enter save   C retry");
+                        None
+                    }
+                };
+            }
+        }
+        let request = match (screen, key) {
             (Screen::Audio, Key::Char('v' | 'V')) => {
-                self.notice = Some("Voice sending unavailable");
+                self.notice = Some(match (&self.mode, &self.clip) {
+                    (Mode::Ready, Some(Clip::Recorded(note))) => {
+                        match session.app().send_note(now, note) {
+                            Ok(()) => "Voice queued",
+                            Err(e) => {
+                                if e == AppError::Mesh(finch_mesh::Error::IdsExhausted) {
+                                    session.disconnect();
+                                }
+                                app_error(e)
+                            }
+                        }
+                    }
+                    _ => "Record a voice note first",
+                });
                 return None;
             }
             (Screen::Audio, Key::Char('s' | 'S')) if self.mode == Mode::Ready => {
                 Request::ListenSstv
             }
-            _ => match app.key(now, key) {
-                Ok(Some(Command::Persist(save))) => return Some(save),
+            _ => match session.key(key) {
                 Ok(Some(Command::Record)) => Request::Record,
-                Ok(Some(Command::Play)) => Request::Play(self.note.as_ref()?),
+                Ok(Some(Command::Play)) => match self.clip.as_ref()? {
+                    Clip::Recorded(note) | Clip::Received(note) => Request::Play(note),
+                },
                 Ok(Some(Command::Stop)) => Request::Stop,
+                Ok(Some(Command::Persist(_))) => unreachable!("Session completes saves"),
                 Ok(None) => return None,
-                Err(_) => {
-                    self.notice = Some("Request failed   Check radio and peer");
+                Err(error) => {
+                    self.notice = Some(error_message(error));
                     return None;
                 }
             },
@@ -145,11 +241,55 @@ impl Panel {
         };
         if submit(request) {
             self.mode = mode;
-            app.audio(state);
+            session.app().audio(state);
         } else {
             self.notice = Some("Audio busy");
         }
         None
+    }
+
+    pub async fn apply<F: NorFlash, R: Radio>(
+        &mut self,
+        board: &mut Board<'_, F, R>,
+        change: RadioChange,
+    ) {
+        let clock = match change {
+            RadioChange::Enable(clock) => Some(clock),
+            RadioChange::Disable => None,
+        };
+        let mut result = board.set_clock(clock);
+        if result.is_ok() && clock.is_some() {
+            let channel = Channel::new("LongFast", &[1]).unwrap();
+            result = board
+                .connect(self.local, channel, self.console.peer(), false)
+                .await;
+        }
+        self.notice = Some(match result {
+            Ok(()) if clock.is_some() => "RF on   LongFast is public",
+            Ok(()) => "Radio off",
+            Err(error) => {
+                self.console.revoke();
+                error_message(error)
+            }
+        });
+    }
+}
+
+fn app_error(error: AppError) -> &'static str {
+    match error {
+        AppError::Offline => "Radio off   Setup > C",
+        AppError::Busy => "Busy   Try again later",
+        AppError::InvalidPeer => "Setup > P peer   C authorize",
+        AppError::Mesh(finch_mesh::Error::IdsExhausted) => "IDs exhausted   C to reconnect",
+        _ => "Mesh request failed",
+    }
+}
+
+pub fn error_message<E>(error: Error<E>) -> &'static str {
+    match error {
+        Error::Storage(_) => "Storage failed   RF off   Restart",
+        Error::Radio(_) => "Radio failed   Check cap   C retry",
+        Error::App(error) => app_error(error),
     }
 }
 
@@ -171,113 +311,4 @@ fn digits(value: u32) -> String<6> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use finch_ui::Key::*;
-
-    fn keys(panel: &mut Panel, app: &mut App, inputs: &[Key]) {
-        for &key in inputs {
-            assert_eq!(panel.key(app, 0, key, |_| panic!("unexpected audio")), None);
-        }
-    }
-
-    #[test]
-    fn pairing_masks_the_draft_and_clears_all_digits_on_disconnect() {
-        use embedded_graphics::{
-            framebuffer::Framebuffer,
-            pixelcolor::raw::{LittleEndian, RawU16},
-        };
-        type Frame = Framebuffer<Rgb565, RawU16, LittleEndian, 240, 135, 64800>;
-        let mut frame = Frame::new();
-        let mut expected = Frame::new();
-        let mut app = App::default();
-        let mut panel = Panel::default();
-        keys(&mut panel, &mut app, &[Char('x')]);
-        panel.draw(&app, Link::Disconnected, &mut frame).unwrap();
-        panel.draw(&app, Link::Pairing(42), &mut frame).unwrap();
-        prompt(&mut expected, "BLE pairing", "000042").unwrap();
-        assert!(frame.data() == expected.data());
-        panel.draw(&app, Link::Disconnected, &mut frame).unwrap();
-        app.ui().draw(&mut expected).unwrap();
-        assert!(frame.data() == expected.data());
-    }
-
-    #[test]
-    fn local_echo_and_failed_setup_never_enable_radio() {
-        let mut app = App::default();
-        let mut panel = Panel::default();
-        keys(
-            &mut panel,
-            &mut app,
-            &[
-                Char('x'),
-                Escape,
-                Char('s'),
-                Char('v'),
-                Left,
-                Char('p'),
-                Enter,
-            ],
-        );
-        assert_eq!(app.ui().message(), Some(("Loopback", "spv")));
-        assert!(app.poll(0).unwrap().is_none());
-        keys(
-            &mut panel,
-            &mut app,
-            &[Tab, Char('c'), Char('P'), Right, Down, Right],
-        );
-        let save = panel.key(&mut app, 0, Enter, |_| panic!()).unwrap();
-        assert!(save.settings.share_position);
-        app.persisted(save, false);
-        assert_eq!(app.region(), None);
-        assert!(!app.ui().settings().share_position);
-        keys(&mut panel, &mut app, &[Escape, Char('a'), Enter]);
-        assert_eq!(app.ui().draft(), "a");
-        assert!(app.poll(1).unwrap().is_none());
-    }
-
-    #[test]
-    fn explicit_play_only_and_stop_during_sstv() {
-        let mut app = App::default();
-        let mut panel = Panel::default();
-        keys(
-            &mut panel,
-            &mut app,
-            &[Tab, Tab, Tab, Tab, Char('s'), Char('r')],
-        );
-        panel.ready(&mut app);
-        keys(&mut panel, &mut app, &[Char('p'), Char('v')]);
-        panel.key(&mut app, 0, Char('R'), |r| matches!(r, Request::Record));
-        keys(&mut panel, &mut app, &[Char('s'), Char('r')]);
-        panel.note = Some(Note::encode(&[0; 360]).unwrap());
-        panel.ready(&mut app);
-        keys(&mut panel, &mut app, &[Char('V')]);
-        assert!(app.poll(10).unwrap().is_none());
-        let mut played = 0;
-        panel.key(&mut app, 10, Char('P'), |r| {
-            let Request::Play(note) = r else { panic!() };
-            played = note.samples();
-            true
-        });
-        assert_eq!(played, 360);
-        panel.ready(&mut app);
-        panel.key(&mut app, 11, Char('S'), |r| {
-            matches!(r, Request::ListenSstv)
-        });
-        assert!(panel.hint(Screen::Audio).unwrap().contains("listening"));
-        let mut stopped = false;
-        panel.key(&mut app, 12, Escape, |r| {
-            stopped = matches!(r, Request::Stop);
-            true
-        });
-        assert!(stopped);
-        assert_eq!(app.ui().screen(), Screen::Messages);
-        panel.shutdown_fault(&mut app);
-        keys(
-            &mut panel,
-            &mut app,
-            &[Tab, Tab, Tab, Tab, Char('s'), Char('p'), Char('r')],
-        );
-        assert!(panel.hint(Screen::Audio).unwrap().contains("Power off"));
-    }
-}
+mod tests;

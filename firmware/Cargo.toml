@@ -13,10 +13,14 @@ bench = false
 embassy-futures = "=0.1.2"
 embassy-sync = "=0.8.0"
 embedded-graphics = "=0.8.2"
+embedded-storage = "0.3.1"
+finch-cap = { path = "../crates/cap" }
+finch-console = { path = "../crates/console" }
 finch-geo = { path = "../crates/geo" }
 finch-image = { path = "../crates/image" }
 finch-mesh = { path = "../crates/mesh" }
 finch-phone = { path = "../crates/phone" }
+finch-provision = { path = "../crates/provision" }
 finch-radio = { path = "../crates/radio" }
 finch-runtime = { path = "../crates/runtime" }
 finch-sstv = { path = "../crates/sstv" }
@@ -28,6 +32,8 @@ sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(not(target_arch = "xtensa"))'.dev-dependencies]
 critical-section = { version = "=1.2.0", features = ["std"] }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+md-5 = "0.10.6"
 
 [target.'cfg(target_arch = "xtensa")'.dependencies]
 cardputer-adv = "=0.5.0"
@@ -38,6 +44,7 @@ esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32s3"] }
 esp-hal = { version = "=1.2.2", features = ["esp32s3", "unstable"] }
 esp-println = { version = "=0.18.0", features = ["esp32s3"] }
 esp-rtos = { version = "=0.4.0", features = ["embassy", "esp32s3"] }
+esp-storage = { version = "=0.10.0", features = ["esp32s3", "embedded-storage"] }
 static_cell = "2"
 xtensa-lx = "=0.13.0"
 
