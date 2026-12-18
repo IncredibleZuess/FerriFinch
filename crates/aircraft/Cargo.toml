@@ -1,0 +1,11 @@
+[package]
+name = "finch-aircraft"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+embedded-graphics = "0.8.2"
+finch-geo = { path = "../geo" }
+finch-mesh = { path = "../mesh" }
+heapless = "0.9"
