@@ -40,11 +40,15 @@ pub struct Aircraft {
 impl Aircraft {
     /// Opt in for one channel session. Drop on disable or disconnect.
     pub fn new(bridge: u32) -> Option<Self> {
-        (bridge > 1 && bridge != BROADCAST).then_some(Self {
+        (bridge >= 10 && bridge != BROADCAST).then_some(Self {
             bridge,
             state: State::Idle,
             bytes: Vec::new(),
         })
+    }
+
+    pub fn waiting(&self, now: Time) -> bool {
+        matches!(self.state, State::Waiting { sent_ms, .. } if now.ms.wrapping_sub(sent_ms) < TIMEOUT_MS)
     }
 
     /// Call once per explicit request at the TX slot. Dispatch immediately.
@@ -58,13 +62,16 @@ impl Aircraft {
         let Some(utc) = now.utc() else {
             return Ok(None);
         };
-        if matches!(self.state, State::Waiting { .. }) {
+        if self.waiting(now) {
             return Ok(None);
         }
         let mut query = *b"AQ1____";
         query[3..].copy_from_slice(&utc.to_le_bytes());
         let frame = router.send(now.ms, ids, self.bridge, Message::Private(&query), false)?;
         let (header, _) = Header::parse(frame.as_bytes())?;
+        if header.from < 10 {
+            return Err(Error::InvalidHeader);
+        }
         self.bytes.clear();
         self.state = State::Waiting {
             local: header.from,
@@ -81,7 +88,7 @@ impl Aircraft {
             return false;
         };
         let h = packet.header;
-        if h.from != self.bridge || h.to != local || h.via_mqtt {
+        if h.from != self.bridge || h.to != local || h.via_mqtt || h.want_ack {
             return false;
         }
         let Message::Private(payload) = packet.message else {
@@ -109,7 +116,7 @@ impl Aircraft {
     /// Expire even while the view is hidden. Never generates traffic.
     pub fn tick(&mut self, now: Time) {
         match self.state {
-            State::Waiting { sent_ms, .. } if now.ms.wrapping_sub(sent_ms) >= TIMEOUT_MS => {
+            State::Waiting { .. } if !self.waiting(now) => {
                 self.state = State::TimedOut;
             }
             State::Ready { .. } if self.feed(now).is_none() => {

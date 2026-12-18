@@ -20,8 +20,12 @@ fn channel() -> Channel {
 }
 
 fn router() -> Router<4, 1> {
+    router_for(17)
+}
+
+fn router_for(local: u32) -> Router<4, 1> {
     Router::new(
-        7,
+        local,
         channel(),
         Policy {
             hops: 2,
@@ -36,7 +40,7 @@ fn router() -> Router<4, 1> {
 
 fn packet(body: &[u8]) -> Packet<'_> {
     Packet {
-        header: Header::new(42, 7, 99, 2),
+        header: Header::new(42, 17, 99, 2),
         message: Message::Private(body),
     }
 }
@@ -58,7 +62,7 @@ fn one_explicit_request_and_one_full_reply_fit_mesh() {
     let frame = app.request(NOW, &mut router, &mut ids).unwrap().unwrap();
     let mut scratch = [0; MAX_DATA];
     let query = channel().decode(frame.as_bytes(), &mut scratch).unwrap();
-    assert_eq!(query.header, Header::new(7, 42, 101, 2));
+    assert_eq!(query.header, Header::new(17, 42, 101, 2));
     assert!(query.message == Message::Private(b"AQ1i\0\0\0"));
     assert!(app.request(NOW, &mut router, &mut ids).unwrap().is_none());
     assert!(router.poll(30_000).is_none());
@@ -66,7 +70,7 @@ fn one_explicit_request_and_one_full_reply_fit_mesh() {
     let mut payload = b"AR1e\0\0\0FA\x01\x18d\0\0\0".to_vec();
     payload.resize(231, 0);
     let frame = channel()
-        .encode(Header::new(42, 7, 99, 2), Message::Private(&payload))
+        .encode(Header::new(42, 17, 99, 2), Message::Private(&payload))
         .unwrap();
     assert_eq!(frame.as_bytes().len(), 255);
     let result = router
@@ -78,8 +82,17 @@ fn one_explicit_request_and_one_full_reply_fit_mesh() {
 
 #[test]
 fn only_matching_fresh_unicast_before_timeout_is_accepted() {
-    for node in [0, 1, BROADCAST] {
+    for node in (0..10).chain([BROADCAST]) {
         assert!(Aircraft::new(node).is_none());
+        if (1..10).contains(&node) {
+            let mut ids = PacketIds::reserved(0, 1).unwrap();
+            assert!(
+                Aircraft::new(10)
+                    .unwrap()
+                    .request(NOW, &mut router_for(node), &mut ids)
+                    .is_err()
+            );
+        }
     }
     let mut app = Aircraft::new(42).unwrap();
     let mut router = router();
@@ -88,9 +101,13 @@ fn only_matching_fresh_unicast_before_timeout_is_accepted() {
     assert!(!app.receive(NOW, &packet(reply)));
     app.request(NOW, &mut router, &mut ids).unwrap().unwrap();
     for h in [
-        Header::new(43, 7, 99, 2),
+        Header::new(43, 17, 99, 2),
         Header::new(42, BROADCAST, 99, 2),
         Header::new(42, 8, 99, 2),
+        Header {
+            want_ack: true,
+            ..packet(reply).header
+        },
         Header {
             via_mqtt: true,
             ..packet(reply).header

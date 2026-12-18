@@ -33,12 +33,12 @@ airtime checks for hardware testing.
    `seen_pos`. The encoder reads at most 1 MiB plus one overflow byte.
 2. Configure a trusted private secondary channel on the serial stock
    Meshtastic radio. Match the board's region, modem, frequency, resolved
-   channel name and PSK. Use compatible AES-CTR mode with MQTT off. Use a
+   channel name `FinchAir` and 16-byte private PSK. Use compatible AES-CTR mode with MQTT off. Use a
    distinct board identity without a stored PKI key on the radio. Automatic
    PKI, signatures or CCM can prevent delivery. Disable any independent
    location announcements on the stock radio.
 3. After building the encoder above, set the serial device, allowed board
-   node number in decimal or 0x hex, channel index 1 through 7 and feed
+   node number in decimal or 0x hex (10 through 0xfffffffe on both ends), channel index 1 through 7 and feed
    path locally. The following command opens the radio and enables replies.
    Stop it with Ctrl+C.
 
@@ -53,32 +53,21 @@ be absent. The observer position stays on the board. Channel members can
 read and forge packets, including node numbers. Node filters and request
 IDs do not authenticate either end.
 
-## Wire the standalone adapter into the board
+## Use the Cardputer overlay
 
-The runtime and firmware do not enable this crate yet. Use the existing
-[link scheduler](../runtime/src/link.rs), router, durable packet ID pool
-and [GNSS state](../runtime/src/location.rs).
+Follow the [runtime integration instructions](../runtime/README.md#aircraft-overlay).
+Set the board's media peer to the bridge radio's node number. Press **A**
+on the map and enter the private key locally. Press **Enter** to confirm
+the key. With fresh RMC time, press **Enter** again to request one feed.
+The cross marks the observer. The left column shows signed latitude and
+longitude in degrees. Yellow squares show aircraft. Without a fresh fix
+the map clears. The view never changes position sharing.
 
-1. Start with `None`. On opt-in, use `Aircraft::new(bridge_node)`. Drop
-   the adapter and any queued intent on disable, disconnect or channel change.
-2. Pass `Time { ms, unix_s }` with monotonic milliseconds since boot and
-   synchronized UTC Unix seconds as `Option<u32>`. Supply `None` without
-   trusted UTC. The geo fix receipt time uses monotonic seconds.
-3. On a fresh Enter keypress in the aircraft view, queue one intent.
-   At the next permitted TX slot consume it once with
-   `aircraft.request(now, &mut self.router, &mut self.ids)?`. Dispatch
-   `Some(frame)` immediately as `Output::Transmit(frame)` through the normal
-   airtime limits. Missing UTC or a pending request returns `None`.
-   Never call this from a periodic refresh or retry.
-4. Before dispatching other private data, pass the router's inbox packet to
-   `aircraft.receive(now, &packet)`. A true result consumes the reply.
-   Call `aircraft.tick(now)` each second while hidden.
-5. Redraw each second and on input or receipt with
-   `aircraft.draw(frame, now, &gnss, radius_m)`, then `display.flush(frame).await?`.
-   Use the 240 by 135 RGB565 frame and a radius of 1 to 200,000 metres.
-   The cross marks the observer. The left column shows signed latitude
-   and longitude in degrees. Yellow squares show aircraft. Without a fresh
-   fix the map clears. The view never changes position sharing.
+For a standalone display, pass monotonic milliseconds and fresh Unix seconds
+to `Aircraft::tick` every second, even when hidden. The read-only `draw`
+checks freshness again before plotting. Use `None` for unavailable UTC.
+Drop the adapter on disconnect. A router can generate ACKs before delivery,
+so filter ACK requests before handing frames to the router.
 
 ## Wire format and expiry
 

@@ -16,7 +16,7 @@ class Bridge:
     def __init__(self, radio, peer, channel, feed, encoder):
         self.radio = radio
         self.local = radio.myInfo.my_node_num
-        if not (1 < peer < 0xFFFFFFFF and 1 < self.local < 0xFFFFFFFF
+        if not (10 <= peer < 0xFFFFFFFF and 10 <= self.local < 0xFFFFFFFF
                 and peer != self.local and 1 <= channel <= 7):
             raise ValueError("select distinct unicast nodes and a secondary channel")
         self.peer = peer
@@ -32,6 +32,7 @@ class Bridge:
         data = mesh.decoded
         if (getattr(mesh, "from") != self.peer or mesh.to != self.local
                 or mesh.channel != self.channel or mesh.via_mqtt or mesh.pki_encrypted
+                or mesh.want_ack or data.want_response
                 or mesh.id <= self.last_id or data.portnum != PRIVATE_APP
                 or len(data.payload) != 7 or data.payload[:3] != b"AQ1"):
             return
