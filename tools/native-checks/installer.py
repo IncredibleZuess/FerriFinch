@@ -1,7 +1,6 @@
 """Build one native firmware executable and stage only the verified SD files."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,22 +15,9 @@ from verify import asset_name
 
 
 def build():
-    os.environ["SOURCE_DATE_EPOCH"] = subprocess.check_output(
-        ["git", "log", "-1", "--format=%ct"], cwd=ROOT, text=True
-    ).strip()
-    # Extend the target's linker flags from firmware/.cargo/config.toml.
-    flags = [f"--remap-path-prefix={Path.home()}=/builder", f"--remap-path-prefix={ROOT}=/src"]
-    messages = subprocess.check_output([
-        "cargo", "+esp", "build", "--locked", "--release", "--bins",
-        "--target", TARGET, "-Zbuild-std=core,alloc",
-        "--config", f"target.{TARGET}.rustflags={json.dumps(flags)}",
-        "--message-format=json-render-diagnostics",
-    ], cwd=ROOT / "firmware", text=True)
-    binaries = [event["executable"] for event in map(json.loads, messages.splitlines())
-                if event.get("executable") and event["target"]["kind"] == ["bin"]]
-    if len(binaries) != 1:
-        raise SystemExit("expected a single firmware binary")
-    return binaries[0]
+    firmware = ROOT / "firmware"
+    subprocess.run(["bash", "scripts/build.sh"], cwd=firmware, check=True)
+    return firmware / "target" / TARGET / "release/finch-boot.app.bin"
 
 
 def main():
@@ -50,12 +36,9 @@ def main():
     if args.output.exists():
         parser.error("choose a new output directory")
 
-    elf = build()
+    app = build()
     with tempfile.TemporaryDirectory(dir=args.output.parent) as work:
-        app = Path(work) / "app.bin"
         sd = Path(work) / "sd"
-        subprocess.run(["esptool", "--chip", "esp32s3", "elf2image", "--flash-size", "8MB",
-                        "-o", app, elf], check=True)
         subprocess.run([sys.executable, RELEASE / "package.py", args.tag, app, sd], check=True)
         subprocess.run([sys.executable, RELEASE / "verify.py", args.tag, sd, "--app", app], check=True)
         subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=sd, check=True)

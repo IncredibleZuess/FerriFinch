@@ -1473,7 +1473,11 @@ name = "finch-voice"
 version = "0.1.0"
 dependencies = [
  "cardputer-adv",
+ "embassy-futures",
+ "embassy-sync 0.8.0",
  "embassy-time",
+ "finch-image",
+ "finch-sstv",
  "pipit",
 ]
 

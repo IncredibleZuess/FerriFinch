@@ -75,12 +75,11 @@ jobs:
           tools/native-checks/check xtensa
 
       - name: Build and verify the SD installer
-        if: github.event_name == 'workflow_dispatch'
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ inputs.version || 'v0.0.0-alpha.1' }}
         run: |
           source "$RUNNER_TEMP/export.sh"
-          python -m pip install esptool==5.4.0
+          python -m pip install uv==0.14.0
           python tools/native-checks/installer.py "$VERSION" "$RUNNER_TEMP/sd"
 
       - name: Upload only the verified installer and checksum
