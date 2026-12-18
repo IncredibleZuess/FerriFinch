@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+embedded-graphics = "0.8.2"
+finch-aircraft = { path = "../aircraft" }
 finch-geo = { path = "../geo" }
 finch-image = { path = "../image" }
 finch-mesh = { path = "../mesh" }
@@ -12,6 +14,4 @@ finch-radio = { path = "../radio" }
 finch-ui = { path = "../ui" }
 finch-voice = { path = "../voice" }
 heapless = "0.9"
-
-[dev-dependencies]
-embedded-graphics = "0.8.2"
+zeroize = { version = "1", default-features = false }

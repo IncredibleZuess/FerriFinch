@@ -5,13 +5,20 @@ use heapless::Vec;
 
 #[derive(Default)]
 pub(super) struct Location {
-    gnss: Gnss,
+    pub gnss: Gnss,
     nodes: Vec<(u32, Point, u64), 16>,
     last_refresh: Option<u64>,
     next_share: u64,
 }
 
 impl Location {
+    pub fn time(&self, ms: u64) -> finch_aircraft::Time {
+        finch_aircraft::Time {
+            ms,
+            unix_s: self.gnss.fresh_utc(ms / 1000),
+        }
+    }
+
     pub fn ingest(&mut self, ui: &mut Ui, now: u64, bytes: &[u8]) {
         let old = self.gnss.last_fix();
         self.gnss.ingest(bytes, now / 1000);

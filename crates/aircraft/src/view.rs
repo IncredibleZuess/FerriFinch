@@ -18,13 +18,12 @@ fn coordinate(value: i32) -> String<10> {
 impl Aircraft {
     /// Redraw the entire north-up 240 by 135 RGB565 frame at least once per second.
     pub fn draw<D: DrawTarget<Color = Color>>(
-        &mut self,
+        &self,
         display: &mut D,
         now: Time,
         gnss: &Gnss,
         radius_m: u32,
     ) -> Result<(), D::Error> {
-        self.tick(now);
         display.clear(Color::BLACK)?;
         let map = Map::new(gnss, now.ms / 1000, radius_m);
         let mut label = |x, y, text: &str, color| {
@@ -59,9 +58,10 @@ impl Aircraft {
             let age;
             let status = match self.state {
                 State::Idle => "Idle",
-                State::Waiting { .. } => "Waiting",
-                State::TimedOut => "Timeout",
+                State::Waiting { .. } if self.waiting(now) => "Waiting",
+                State::Waiting { .. } | State::TimedOut => "Timeout",
                 State::Expired => "Expired",
+                State::Ready { .. } if feed.is_none() => "Expired",
                 State::Ready { .. } => {
                     let (snapshot, utc) = feed.as_ref().unwrap();
                     let seconds = snapshot.age_s(*utc).unwrap();
@@ -70,7 +70,7 @@ impl Aircraft {
                 }
             };
             label(186, 30, status, Color::WHITE)?;
-            if !matches!(self.state, State::Waiting { .. }) {
+            if !self.waiting(now) {
                 label(186, 108, "[Enter]", Color::CYAN)?;
                 label(186, 120, "Request", Color::WHITE)?;
             }

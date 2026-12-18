@@ -22,6 +22,13 @@ The target build produces a library. Board operation still needs hardware verifi
 5. Decode incoming Meshtastic Position payloads with `Point::decode(bytes)`.
    Store the resulting point and local receipt time with the node.
 
+Use `fresh_utc(now_s)` for Unix seconds. Only a checksum-valid active RMC
+with a valid fix, time and date sets the clock. Years span 1980 through 2079.
+The clock discards fractional seconds and advances by monotonic age for
+up to 10 seconds. GGA and repeated timestamps cannot extend that deadline.
+A checked loss of fix or an invalid RMC clock clears UTC. Position sharing
+remains independent.
+
 ## Draw an offline frame
 
 Rebuild `Map::new(&gnss, now_s, radius_m)` each frame. Choose a radius of

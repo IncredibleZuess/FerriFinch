@@ -7,18 +7,37 @@ import sys
 import threading
 import time
 
+from meshtastic.protobuf.channel_pb2 import Channel
 from meshtastic.protobuf.portnums_pb2 import PRIVATE_APP
 from meshtastic.serial_interface import SerialInterface
+from meshtastic.util import DEFAULT_KEY, generate_channel_hash
 from pubsub import pub
+
+
+def private_channel(radio, index):
+    channel = radio.localNode.getChannelByChannelIndex(index)
+    primary = radio.localNode.getChannelByChannelIndex(0)
+    if not channel or channel.role != Channel.SECONDARY or not primary:
+        return False
+    settings = channel.settings
+    key = settings.psk
+    public = primary.settings
+    return (settings.name == "FinchAir" and len(key) == 16 and any(key)
+            and not key.startswith(DEFAULT_KEY[:-1]) and key != public.psk
+            and not settings.uplink_enabled and not settings.downlink_enabled
+            and generate_channel_hash(settings.name, key)
+            != generate_channel_hash(public.name or "LongFast", public.psk))
 
 
 class Bridge:
     def __init__(self, radio, peer, channel, feed, encoder):
         self.radio = radio
         self.local = radio.myInfo.my_node_num
-        if not (1 < peer < 0xFFFFFFFF and 1 < self.local < 0xFFFFFFFF
+        if not (10 <= peer < 0xFFFFFFFF and 10 <= self.local < 0xFFFFFFFF
                 and peer != self.local and 1 <= channel <= 7):
             raise ValueError("select distinct unicast nodes and a secondary channel")
+        if not private_channel(radio, channel):
+            raise ValueError("configure a private FinchAir secondary channel with MQTT off")
         self.peer = peer
         self.channel = channel
         self.feed = feed
@@ -32,6 +51,7 @@ class Bridge:
         data = mesh.decoded
         if (getattr(mesh, "from") != self.peer or mesh.to != self.local
                 or mesh.channel != self.channel or mesh.via_mqtt or mesh.pki_encrypted
+                or mesh.want_ack or data.want_response
                 or mesh.id <= self.last_id or data.portnum != PRIVATE_APP
                 or len(data.payload) != 7 or data.payload[:3] != b"AQ1"):
             return
@@ -52,9 +72,11 @@ class Bridge:
         if not 8 <= len(result.stdout) <= 224 or not 0 <= int(time.time()) - sent < 30:
             return
         reply = b"AR1" + mesh.id.to_bytes(4, "little") + result.stdout
+        if not private_channel(self.radio, self.channel):
+            return
         self.radio.sendData(
             reply, destinationId=self.peer, portNum=PRIVATE_APP,
-            channelIndex=self.channel, wantAck=False, wantResponse=False,
+            channelIndex=self.channel, wantAck=False, wantResponse=False, hopLimit=0,
         )
 
 

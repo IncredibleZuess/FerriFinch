@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod aircraft;
 mod link;
 mod location;
 mod notes;
@@ -65,6 +66,7 @@ pub struct App {
     sequence: u32,
     link: Option<Link>,
     location: Location,
+    overlay: aircraft::Overlay,
     next_tx: u64,
 }
 
@@ -92,6 +94,7 @@ impl App {
             sequence: 0,
             link: None,
             location: Location::default(),
+            overlay: aircraft::Overlay::Hidden,
             next_tx: 0,
         }
     }
@@ -133,6 +136,7 @@ impl App {
 
     /// Discard queued work, retries, the channel and unused IDs. Preserve airtime debt.
     pub fn radio_off(&mut self, unavailable: bool) {
+        self.cancel_aircraft();
         self.link = None;
         self.status.radio = if unavailable {
             Radio::Unavailable
@@ -159,6 +163,7 @@ impl App {
 
     pub fn gnss(&mut self, now_ms: u64, bytes: &[u8]) {
         self.location.ingest(&mut self.ui, now_ms, bytes);
+        self.tick_aircraft(now_ms);
     }
 
     fn cancel_settings(&mut self) {
@@ -181,6 +186,9 @@ impl App {
     }
 
     pub fn key(&mut self, now_ms: u64, key: Key) -> Result<Option<Command>, Error> {
+        if !matches!(self.overlay, aircraft::Overlay::Hidden) && self.aircraft_key(now_ms, key) {
+            return Ok(None);
+        }
         if self.pending.is_some() {
             if key != Key::Escape {
                 return Err(Error::Busy);
@@ -281,6 +289,7 @@ impl App {
     /// Advance expirations even while offline. Dispatch at most one frame per call.
     pub fn poll(&mut self, now_ms: u64) -> Result<Option<Output>, Error> {
         self.location.tick(&mut self.ui, now_ms);
+        self.tick_aircraft(now_ms);
         let Some(link) = &mut self.link else {
             return Ok(None);
         };
