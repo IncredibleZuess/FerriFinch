@@ -1,0 +1,94 @@
+name: Native firmware checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Reviewed tag selected as the workflow ref (e.g. v0.2.0-alpha.1)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LAUNCHER_REPO: ${{ github.workspace }}/tools/native-checks/.local/launcher
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tools/native-checks/.local/target
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require dispatch from the requested firmware tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$GITHUB_REF" = "refs/tags/$VERSION"
+          test -f firmware/Cargo.toml
+
+      - name: Fetch the M5Launcher 3.1.0 parser
+        if: hashFiles('tools/native-release/check_launcher.py') != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bmorcelli/Launcher
+          ref: 20f41f0d315fefc6903cc4016ef72d571f5f475b
+          path: tools/native-checks/.local/launcher
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.16'
+
+      - name: Test native crates and SD package validation
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          rustup override set 1.99.1
+          tools/native-checks/check host
+
+      - name: Compare FF1 and Robot36 against Python
+        if: hashFiles('crates/image/Cargo.toml', 'crates/sstv/Cargo.toml') != ''
+        run: |
+          python -m pip install -r tools/native-checks/requirements.txt
+          tools/native-checks/check references
+
+      - name: Install the ESP32-S3 toolchain
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o espup https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu
+          echo 'f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0  espup' | sha256sum -c -
+          chmod +x espup
+          ./espup install --targets esp32s3 --toolchain-version 1.100.0.0 --skip-version-parse \
+            --crosstool-toolchain-version 16.1.0_20260609 --export-file "$RUNNER_TEMP/export.sh"
+
+      - name: Cross-build native libraries
+        run: |
+          source "$RUNNER_TEMP/export.sh"
+          tools/native-checks/check xtensa
+
+      - name: Build and verify the SD installer
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          source "$RUNNER_TEMP/export.sh"
+          python -m pip install esptool==5.4.0
+          python tools/native-checks/installer.py "$VERSION" "$RUNNER_TEMP/sd"
+
+      - name: Upload only the verified installer and checksum
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FerriFinch-${{ inputs.version }}-SD
+          path: |
+            ${{ runner.temp }}/sd/FerriFinch-${{ inputs.version }}-Cardputer-Adv-M5Launcher-3.1.bin
+            ${{ runner.temp }}/sd/SHA256SUMS
+          if-no-files-found: error
