@@ -1,5 +1,5 @@
 use super::{Bitmap, COMPLETE, Packet, Peer, encode};
-use core::num::NonZeroU32;
+use core::{borrow::Borrow, num::NonZeroU32};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
@@ -9,11 +9,15 @@ pub enum Step {
     Incomplete { confirmed: u8 },
 }
 
+pub type Sender<'a> = Transfer<&'a Bitmap>;
+/// Snapshot the source so the display can change while the sender is active.
+pub type OwnedSender = Transfer<Bitmap>;
+
 /// One initial round plus two retry rounds. Keep the source stable throughout.
-pub struct Sender<'a> {
+pub struct Transfer<I> {
     peer: Peer,
     id: u32,
-    image: &'a Bitmap,
+    image: I,
     interval_ms: NonZeroU32,
     next_ms: u64,
     pending: u8,
@@ -22,9 +26,9 @@ pub struct Sender<'a> {
     failed: bool,
 }
 
-impl<'a> Sender<'a> {
+impl<I: Borrow<Bitmap>> Transfer<I> {
     /// Choose a slot long enough for mesh pacing and a receipt round trip.
-    pub fn new(peer: Peer, id: u32, image: &'a Bitmap, interval_ms: NonZeroU32) -> Self {
+    pub fn new(peer: Peer, id: u32, image: I, interval_ms: NonZeroU32) -> Self {
         Self {
             peer,
             id,
@@ -87,7 +91,7 @@ impl<'a> Sender<'a> {
         };
         self.pending &= !(1 << pass);
         self.next_ms = now_ms.saturating_add(self.interval_ms.get().into());
-        Step::Send(encode(self.image, self.id, pass).unwrap())
+        Step::Send(encode(self.image.borrow(), self.id, pass).unwrap())
     }
 }
 
