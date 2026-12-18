@@ -294,11 +294,17 @@ pub(super) fn packet(incoming: &Incoming) -> Result<Frame, Error> {
     Ok(out.0)
 }
 
+pub(super) enum SyncItem {
+    More,
+    Radio,
+    Complete,
+}
+
 pub(super) fn sync(
     profile: &Profile<'_>,
     nonce: u32,
     index: usize,
-) -> Result<(Frame, bool), Error> {
+) -> Result<(Frame, SyncItem), Error> {
     const CONFIG_ONLY: u32 = 69420;
     const NODES_ONLY: u32 = 69421;
     let mut out = Writer::default();
@@ -316,7 +322,7 @@ pub(super) fn sync(
             // A oneof needs explicit presence even for nonce zero.
             out.varint(7 << 3)?;
             out.varint(nonce.into())?;
-            return Ok((out.0, true));
+            return Ok((out.0, SyncItem::Complete));
         }
     } else if nonce == NODES_ONLY || index == 1 {
         out.node(profile.local)?;
@@ -331,15 +337,7 @@ pub(super) fn sync(
             w.uint(5, 1)
         })?;
     } else if index == peers_start - 1 {
-        out.message(5, |w| {
-            w.message(6, |w| {
-                w.uint(1, 1)?;
-                w.uint(2, profile.modem_preset)?;
-                w.uint(7, profile.region)?;
-                w.uint(8, profile.hop_limit.into())?;
-                w.uint(9, profile.tx_enabled.into())
-            })
-        })?;
+        return Ok((radio(profile)?, SyncItem::Radio));
     } else {
         let channel = index - 3;
         out.message(10, |w| {
@@ -354,5 +352,19 @@ pub(super) fn sync(
             w.uint(3, if channel == 0 { 1 } else { 2 })
         })?;
     }
-    Ok((out.0, false))
+    Ok((out.0, SyncItem::More))
+}
+
+pub(super) fn radio(profile: &Profile<'_>) -> Result<Frame, Error> {
+    let mut out = Writer::default();
+    out.message(5, |w| {
+        w.message(6, |w| {
+            w.uint(1, 1)?;
+            w.uint(2, profile.modem_preset)?;
+            w.uint(7, profile.region)?;
+            w.uint(8, profile.hop_limit.into())?;
+            w.uint(9, profile.tx_enabled.into())
+        })
+    })?;
+    Ok(out.0)
 }

@@ -17,7 +17,9 @@ Neither layer operates the Cap LoRa-1262.
 3. Implement `ble::Bridge::passkey(&mut self, Option<u32>)`. Display six digits
    with leading zeros locally. Clear the prompt on `None`. Never log passkeys.
 4. Implement `ble::Bridge::poll(&mut self, session: &mut Session<'_>)`. This
-   synchronous callback runs after events and every 50 ms while synced.
+   synchronous callback runs after events and every 50 ms while connected.
+   Call `session.set_radio(region, tx_enabled)` on changes, including during sync.
+   Wait for `session.is_live()` before moving traffic between queues.
    Drain `session.pop_command() -> Option<Packet>` while the mesh queue has room.
    Use the local sender, assign missing IDs and enforce radio policy, destination,
    acknowledgements and position consent in the mesh task. A successful BLE write

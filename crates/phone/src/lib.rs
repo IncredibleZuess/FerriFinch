@@ -106,6 +106,7 @@ pub struct Session<'a> {
     commands: Deque<Packet, 4>,
     incoming: Deque<Frame, 4>,
     from_num: u32,
+    radio_pending: bool,
 }
 
 impl<'a> Session<'a> {
@@ -133,6 +134,7 @@ impl<'a> Session<'a> {
             commands: Deque::new(),
             incoming: Deque::new(),
             from_num: 0,
+            radio_pending: false,
         })
     }
 
@@ -148,6 +150,20 @@ impl<'a> Session<'a> {
         self.commands.clear();
         self.incoming.clear();
         self.from_num = 0;
+        self.radio_pending = false;
+    }
+
+    /// Keep sync and live LoRa config consistent without using a packet slot.
+    pub fn set_radio(&mut self, region: u32, tx_enabled: bool) {
+        if (self.profile.region, self.profile.tx_enabled) == (region, tx_enabled) {
+            return;
+        }
+        self.profile.region = region;
+        self.profile.tx_enabled = tx_enabled;
+        if matches!(self.state, State::Live | State::Sync { .. }) {
+            self.radio_pending = true;
+            self.from_num = self.from_num.wrapping_add(1);
+        }
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<Action, Error> {
@@ -222,8 +238,11 @@ impl<'a> Session<'a> {
             State::Locked => Err(Error::Unauthorized),
             State::AwaitConfig => Ok(Frame::new()),
             State::Sync { nonce, index } => {
-                let (frame, complete) = wire::sync(&self.profile, nonce, index)?;
-                self.state = if complete {
+                let (frame, item) = wire::sync(&self.profile, nonce, index)?;
+                if matches!(item, wire::SyncItem::Radio) {
+                    self.radio_pending = false;
+                }
+                self.state = if matches!(item, wire::SyncItem::Complete) {
                     State::Live
                 } else {
                     State::Sync {
@@ -232,6 +251,10 @@ impl<'a> Session<'a> {
                     }
                 };
                 Ok(frame)
+            }
+            State::Live if self.radio_pending => {
+                self.radio_pending = false;
+                wire::radio(&self.profile)
             }
             State::Live => Ok(self.incoming.pop_front().unwrap_or_default()),
         }
