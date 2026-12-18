@@ -1,0 +1,11 @@
+[package]
+name = "finch-console"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+embedded-graphics = "0.8.2"
+finch-radio = { path = "../radio" }
+finch-ui = { path = "../ui" }
+heapless = "0.9"

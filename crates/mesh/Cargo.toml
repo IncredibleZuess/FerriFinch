@@ -1,0 +1,11 @@
+[package]
+name = "finch-mesh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+ctr = { version = "0.10", default-features = false }
+micropb = "0.8"
+zeroize = { version = "1", default-features = false }
