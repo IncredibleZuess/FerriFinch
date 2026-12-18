@@ -4,6 +4,8 @@
 //! FF1 private unicast images. The mesh must verify the channel, destination,
 //! port and sender identity before handing a payload to this crate.
 
+mod luma;
+pub use luma::{Rendering, pack};
 mod sender;
 pub use sender::{Sender, Step};
 

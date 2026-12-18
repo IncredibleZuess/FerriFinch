@@ -1,4 +1,4 @@
-use finch_image::{Bitmap, COMPLETE, Peer, Receiver, encode};
+use finch_image::{COMPLETE, Peer, Receiver, Rendering, encode, pack};
 
 fn receiver() -> Receiver {
     Receiver::new(Peer::new(7).unwrap(), 100)
@@ -16,17 +16,20 @@ fn python_parity() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let (source, frames) = out.stdout.split_at(576);
-    let source: &Bitmap = source.try_into().unwrap();
-    assert_eq!(frames.len(), 4 * (152 + 576));
-    let mut rx = receiver();
-    for (pass, frame) in [0, 3, 1, 2].into_iter().zip(frames.as_chunks::<728>().0) {
-        let (packet, display) = frame.split_at(152);
-        assert_eq!(encode(source, 0x89abcdef, pass).unwrap(), packet);
-        assert!(rx.receive(7, 0, packet).unwrap().changed);
-        assert_eq!(rx.image().unwrap(), display);
+    const CASE: usize = 4608 + 4 * (152 + 576);
+    assert_eq!(out.stdout.len(), 3 * CASE);
+    for case in out.stdout.as_chunks::<CASE>().0 {
+        let (luma, frames) = case.split_at(4608);
+        let source = &pack(luma.try_into().unwrap(), Rendering::Threshold);
+        let mut rx = receiver();
+        for (pass, frame) in [0, 3, 1, 2].into_iter().zip(frames.as_chunks::<728>().0) {
+            let (packet, display) = frame.split_at(152);
+            assert_eq!(encode(source, 0x89abcdef, pass).unwrap(), packet);
+            assert!(rx.receive(7, 0, packet).unwrap().changed);
+            assert_eq!(rx.image().unwrap(), display);
+        }
+        assert_eq!(rx.image().unwrap(), source);
     }
-    assert_eq!(rx.image().unwrap(), source);
 }
 
 #[test]

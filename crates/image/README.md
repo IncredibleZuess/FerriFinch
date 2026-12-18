@@ -78,3 +78,42 @@ It excludes routing, mesh ACKs, extra encryption overhead, contention and idle t
 
 These are deterministic host calculations. Two-board transfer, display
 legibility, actual airtime and device memory headroom still need hardware.
+
+## Thumbnail and update choices
+
+Use `pack(&luma, Rendering::Threshold)` for a 96×48 grayscale source already
+resized and padded like the prototype. It treats values of 128 or above as
+white. Both rendering modes cost four FF1 packets and 608 application bytes.
+The host test compares average absolute brightness error across 4×4 cells,
+on a scale of 0 to 255. Lower is better. The last column compares the
+three-pass frame with the corresponding complete bitmap.
+
+| Photo | Rendering | Preview error | Final error | Wrong pixels without pass 3 |
+| --- | --- | ---: | ---: | ---: |
+| Cat | Threshold | 22.32 | 21.15 | 69 |
+| Cat | Bayer4 | 40.45 | 3.65 | 93 |
+| Owl | Threshold | 28.30 | 26.05 | 67 |
+| Owl | Bayer4 | 62.42 | 4.20 | 242 |
+
+Choose Bayer4 for final photo tones when delivery is reliable. Pass zero
+samples only the low thresholds of the Bayer matrix, so its preview looks
+too bright. Keep threshold for previews and line art. Both modes preserve
+the binary radar plots exactly. Tone error is a proxy for visible detail.
+
+The test-only tile experiment reserves 13 bytes for frame metadata and
+packs up to 15 addressed 8×8 tiles per packet. Each move of two radar
+markers changed four tiles, one 49-byte packet. Dropping it left 36 stale
+pixels. Missing FF1 pass three left 85 and 86 wrong pixels respectively.
+Applying the next delta to the stale base still left nine wrong pixels.
+An unchanged frame cost zero packets. Changing all 72 tiles cost five
+packets and 713 bytes. Tiles require a retained 576-byte base at each end.
+
+Keep FF1 on the wire. A future tile mode should require a confirmed base
+ID and refresh after loss, restart or base mismatch. At 46 changed tiles
+it already needs four packets, so prefer an independent full frame.
+
+The CC0 photo inputs are KDE Plasma avatars
+[Cat by Skitterphoto](https://www.pexels.com/photo/brown-tabby-cat-on-floor-1457595/)
+and [Owl by Pixabay](https://www.pexels.com/photo/bird-animal-owl-3890/).
+Run `python -B tests/fixtures.py /usr/share/plasma/avatars/photos` to
+regenerate the grayscale inputs and three synthetic prototype radar plots.
