@@ -45,7 +45,12 @@ loop {
 ```
 
 - Keep the cap in reset on mount or boot failure. The example reports the
-  failure and parks. For local loopback, use `Board::new(cap, None)` with the flash type specified. It refuses saves and RF grants.
+  failure and parks. For local loopback, use `Board::new(cap, None)` with the
+  flash type specified. It refuses saves and RF grants.
+- Call `board.defer_saves()` once to keep flash commits outside the callback
+  and active radio windows. While `s.saving()`, leave keyboard input queued.
+  Handle storage failures returned by `board.service`. A region change or
+  withdrawal of consent during transmission cancels the operation.
 - Use `s.key(key)` for all keyboard input. It completes settings requests with
   `App::persisted` and returns media commands. GPS consent stays in RAM.
   A change to consent alone skips flash. Use `s.app().phone_text(to, text)`
