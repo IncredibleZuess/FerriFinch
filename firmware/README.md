@@ -91,8 +91,8 @@ omit identifiers, packet contents, panic details and passkeys.
    `Identity::profile` with the effective radio configuration. Call
    `app.connect` only after cap initialization and durable ID reservation.
 3. Before polling, feed `app.gnss(now, bytes)` and `app.receive(now, raw)`.
-   For a live phone, pass the same frame and accepted text to
-   `phone::incoming(raw, text)` and queue the result with `BLE.try_send`.
+   For a live phone, pass the accepted reception to
+   `phone::incoming(rx)` and queue the result with `BLE.try_send`.
    Handle receipts and dropped responses separately. The reverse path
    accepts only primary-channel text without response requests. The runtime
    assigns IDs, hops and ACK policy. Phone positions never enter the mesh.

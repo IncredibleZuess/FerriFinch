@@ -19,6 +19,9 @@ pub fn airtime_ms(frame: &Frame) -> u64 {
 
 #[derive(Default)]
 pub struct Reception {
+    /// Present only for locally delivered text or remote position updates.
+    pub header: Option<mesh::Header>,
+    pub position: Option<mesh::Position>,
     /// One UTF-8 message for the phone. No forwarding backlog in the app.
     pub text: Option<(u32, String<233>)>,
     pub receipt: Option<mesh::Receipt>,
@@ -172,6 +175,7 @@ impl Link {
             Message::Text(text) => {
                 let name = format!(9; "!{from:08x}").unwrap();
                 ui.update(Event::Incoming { from: &name, text });
+                result.header = Some(packet.header);
                 result.text = Some((
                     from,
                     String::try_from(text).map_err(|_| Error::InvalidText)?,
@@ -180,6 +184,8 @@ impl Link {
             Message::Position(pos) => {
                 if let Some(point) = Point::new(pos.latitude_i, pos.longitude_i) {
                     location.observe(ui, now, from, point);
+                    result.header = Some(packet.header);
+                    result.position = Some(pos);
                 }
             }
             Message::Private(bytes) if packet.header.to == self.local => {

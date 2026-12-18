@@ -16,11 +16,21 @@ pub fn outgoing(app: &mut App, packet: &Packet) -> Result<(), finch_runtime::Err
     }
 }
 
-/// Pass the same frame to App::receive first. Forward only the text it accepted.
-pub fn incoming(raw: &[u8], (from, text): (u32, finch_phone::Text)) -> Option<Incoming> {
-    let (header, _) = finch_mesh::Header::parse(raw).ok()?;
-    (header.from == from).then_some(Incoming {
-        from,
+/// Only locally accepted packets have a header. Never reparse raw RF input.
+pub fn incoming(rx: finch_runtime::Reception) -> Option<Incoming> {
+    let header = rx.header?;
+    let payload = match (rx.text, rx.position) {
+        (Some((from, text)), None) if from == header.from => Payload::Text(text),
+        (None, Some(pos)) => Payload::Position(finch_phone::Position {
+            latitude_i: pos.latitude_i,
+            longitude_i: pos.longitude_i,
+            altitude: pos.altitude,
+            time: pos.time,
+        }),
+        _ => return None,
+    };
+    Some(Incoming {
+        from: header.from,
         rx_time: 0,
         packet: Packet {
             to: header.to,
@@ -29,7 +39,7 @@ pub fn incoming(raw: &[u8], (from, text): (u32, finch_phone::Text)) -> Option<In
             want_ack: header.want_ack,
             channel: 0,
             want_response: false,
-            payload: Payload::Text(text),
+            payload,
         },
     })
 }
@@ -200,7 +210,7 @@ mod tests {
             .unwrap();
             app
         };
-        let mut sender = node(7);
+        let mut sender = node(17);
         let mut receiver = node(42);
         outgoing(&mut sender, &packet).unwrap();
         let Some(Output::Transmit(frame)) = sender.poll(0).unwrap() else {
@@ -208,12 +218,37 @@ mod tests {
         };
         let raw = frame.as_bytes();
         let rx = receiver.receive(0, raw).unwrap();
-        let forwarded = incoming(raw, rx.text.unwrap()).unwrap();
-        assert_eq!(forwarded.from, 7);
+        let forwarded = incoming(rx).unwrap();
+        assert!(incoming(receiver.receive(1, raw).unwrap()).is_none());
+        assert_eq!(forwarded.from, 17);
         assert_eq!(forwarded.packet.to, 42);
         assert_eq!(forwarded.packet.id, 1);
         assert_eq!(forwarded.packet.payload, packet.payload);
-        assert_eq!(receiver.ui().message(), Some(("!00000007", "hello")));
+        assert_eq!(receiver.ui().message(), Some(("!00000011", "hello")));
+        let position = finch_mesh::Channel::new("fixture", &[42; 16])
+            .unwrap()
+            .encode(
+                finch_mesh::Header::new(17, finch_mesh::BROADCAST, 2, 2),
+                finch_mesh::Message::Position(finch_mesh::Position {
+                    latitude_i: 100,
+                    longitude_i: 200,
+                    altitude: Some(15),
+                    time: 33,
+                    precision_bits: 32,
+                }),
+            )
+            .unwrap();
+        let received = incoming(receiver.receive(2, position.as_bytes()).unwrap()).unwrap();
+        assert_eq!(received.packet.to, finch_mesh::BROADCAST);
+        assert!(matches!(
+            received.packet.payload,
+            Payload::Position(finch_phone::Position {
+                latitude_i: 100,
+                longitude_i: 200,
+                altitude: Some(15),
+                time: 33
+            })
+        ));
         packet.channel = 1;
         assert!(outgoing(&mut sender, &packet).is_err());
         packet.channel = 0;
