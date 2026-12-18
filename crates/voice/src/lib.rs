@@ -5,7 +5,7 @@
 use pipit::lpc10::half::{Decoder, Encoder, SUPERFRAME_BYTES, SUPERFRAME_SAMPLES};
 
 pub mod audio;
-#[cfg(target_arch = "xtensa")]
+#[cfg(any(target_arch = "xtensa", test))]
 pub mod board;
 mod packet;
 pub use packet::{MAX_PACKET, ReceiveError, Receiver};
@@ -26,7 +26,7 @@ pub enum Error {
 }
 
 /// A complete Pipit LPC10 half-rate note. Only the last frame can have padding.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     samples: u16,
     data: [u8; CAPACITY],

@@ -1,4 +1,4 @@
-# Short voice notes for the Cardputer-Adv
+# Voice notes and Robot36 on the Cardputer-Adv
 
 [Issue 13](https://github.com/IncredibleZuess/FerriFinch/issues/13) is a hardware experiment. This crate records up to two seconds, then compresses and packetizes the clip. Both peers need FerriFinch. The firmware codec is **Pipit LPC10 half-rate**, incompatible with Codec2 and stock Meshtastic audio.
 
@@ -14,10 +14,39 @@ Five host round trips per codec used the same 8,000 signed mono samples. Each co
 
 ## Integrate the board
 
-1. Give one task the board's audio pins, shared I2C bus and a static PCM buffer. Start the Embassy time driver. Call `board::Voice::new(audio, bus, gain, volume).await` once with `cardputer_adv::Decibels` and `Percent`. This owns I2S0 and DMA_CH0. Do not initialize another speaker.
-2. Call `voice.record(&mut pcm[..8000]).await` for one second or pass 16,000 samples for two. Await completion. Cancelling the future can skip microphone shutdown. The adapter discards a DMA buffer after microphone enable and times out the stream after three seconds.
-3. Use `voice.play(&note, &mut pcm).await` for local or received notes. The adapter filters and downsamples 44.1 kHz input, interpolates 8 kHz playback and drains the speaker with silence. Compression and decompression run synchronously outside the DMA callbacks. Keep radio deadlines on a separate executor.
-4. Budget 32,000 bytes for reusable two-second PCM and 8,192 for the board's DMA buffers, plus descriptor storage. Xtensa release layouts in bytes were 124 for Voice, 408 for Note, 424 for Receiver, 2,488 for the record future and 2,376 for play. Encoder and decoder sizes were 1,348 and 140. These exclude call stack peaks, executor overhead and other firmware tasks.
+Start Embassy time and call `board::Voice::new(audio_pins, bus, gain, volume).await` once. Pass the shared I2C bus, `cardputer_adv::Decibels` and `Percent`. This owns I2S0 and DMA_CH0. Do not initialize another speaker.
+
+Give one Embassy task the initialized device and a static PCM buffer. Keep radio deadlines separate from synchronous speech compression and decompression.
+
+```rust
+use finch_voice::{MAX_SAMPLES, board::{Control, Voice}};
+
+static AUDIO: Control = Control::new();
+
+#[embassy_executor::task]
+async fn audio_task(mut voice: Voice, pcm: &'static mut [i16; MAX_SAMPLES]) {
+    voice.run(&AUDIO, pcm).await
+}
+```
+
+Submit each explicit UI action with `AUDIO.try_submit(command)`. Collect one result per accepted start with `AUDIO.try_event()` or `AUDIO.event().await`. The slot stays busy until collection. A rejected start returns `Err(command)` with the original note if present.
+
+| `board::Command` | Successful `board::Event` |
+| --- | --- |
+| `Record { samples: 8000 }` | `Recorded(note)` for one second. Use 16,000 for two seconds. |
+| `Play(note)` | `Played` after the speaker drains. Clone the note first to keep it. |
+| `ListenSstv` | `Thumbnail(bitmap)` with a 576-byte `finch_image::Bitmap` ready for display or FF1. |
+| `Stop` | Interrupts a queued or active operation with `Stopped`. No separate reply. A completed result stays available. |
+
+The driver never sends packets. Require a separate user action for transmission or playback. The [Robot36 receiver](../sstv/README.md) consumes mono 44.1 kHz blocks directly. Start listening before the leader. A 45-second window allows about eight seconds before the frame. At expiry, `Error::Sstv` reports a missing leader or truncated frame. Voice streams time out after three seconds.
+
+For direct use, call `voice.record_until(&mut pcm, &stop)`, `voice.play_until(&note, &mut pcm, &stop)` or `voice.listen_sstv(&stop)`. Use a fresh `board::StopSignal::new()` per operation. Call `stop.signal(())` to interrupt. The original `record` and `play` methods remain available. **Always await completion.** Dropping a microphone future can skip async ADC shutdown. Playback can leave up to 1,024 queued frames, about 23 ms, after Stop.
+
+Both input modes discard one DMA buffer after enable. Even a partial enable triggers shutdown. Each microphone enable or disable has a 250 ms deadline. If both shutdown attempts fail, treat `Error::Shutdown` as a hardware fault. The ADC may still be on.
+
+### Memory budget
+
+Xtensa release type sizes from `-Zprint-type-sizes` are 124 bytes for `Voice`, 1,008 for `Control` and 3,200 for the `run` future. The future includes the 744-byte streaming decoder during reception. The command and event slots hold a 412-byte command and a 578-byte event. A note occupies 408 bytes. Budget another 32,000 bytes for reusable two-second PCM and 8,192 for DMA buffers. These figures exclude DMA descriptors, stack peaks, the enclosing task and executor overhead.
 
 ## Send and receive
 
@@ -49,6 +78,14 @@ c2enc 700C target/input.raw target/reference.c2
 c2dec 700C target/reference.c2 target/reference.raw
 cargo +esp build --release --locked --target xtensa-esp32s3-none-elf -Zbuild-std=core
 cargo +esp rustc --release --locked --target xtensa-esp32s3-none-elf -Zbuild-std=core -- -Zprint-type-sizes
+```
+
+For host tests of the board adapter, use an ALSA speech sample and PySSTV. The tests substitute the codec registers, DMA callbacks and clock. They check speech playback, Stop, timeouts, failed shutdown and clean, noisy, truncated and damaged Robot36 audio.
+
+```sh
+mkdir -p target
+ffmpeg -loglevel error -i /usr/share/sounds/alsa/Front_Center.wav -ar 44100 -ac 1 -f s16le -y target/speech.raw
+uv run --no-project --with pysstv==0.5.10 --with pillow==13.0.0 cargo test --locked -- --include-ignored
 ```
 
 Hardware acceptance remains open. Check repeated capture and playback after idle, gain, clipping, DMA gaps and stack high-water marks. On two boards log actual transmit time and retries per preset. Have a listener transcribe unfamiliar phrases and score correct words against local playback.
