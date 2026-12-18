@@ -1061,8 +1061,13 @@ dependencies = [
  "finch-mesh",
  "finch-radio",
  "finch-ui",
+ "finch-voice",
  "heapless 0.9.4",
 ]
+
+[[package]]
+name = "finch-sstv"
+version = "0.1.0"
 
 [[package]]
 name = "finch-store"
@@ -1081,6 +1086,19 @@ dependencies = [
  "cardputer-adv",
  "embedded-graphics",
  "heapless 0.9.4",
+]
+
+[[package]]
+name = "finch-voice"
+version = "0.1.0"
+dependencies = [
+ "cardputer-adv",
+ "embassy-futures",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "finch-image",
+ "finch-sstv",
+ "pipit",
 ]
 
 [[package]]
@@ -1425,6 +1443,12 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "pipit"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec330f7f095d7368d044e1978d536730f4d3c2f567f44b9f4be60f7650ba09a"
 
 [[package]]
 name = "portable-atomic"
