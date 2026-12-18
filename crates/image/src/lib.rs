@@ -7,7 +7,7 @@
 mod luma;
 pub use luma::{Rendering, pack};
 mod sender;
-pub use sender::{Sender, Step};
+pub use sender::{OwnedSender, Sender, Step};
 
 pub type Receipt = [u8; 8];
 pub const WIDTH: usize = 96;

@@ -1,0 +1,16 @@
+[package]
+name = "finch-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+finch-geo = { path = "../geo" }
+finch-image = { path = "../image" }
+finch-mesh = { path = "../mesh" }
+finch-radio = { path = "../radio" }
+finch-ui = { path = "../ui" }
+heapless = "0.9"
+
+[dev-dependencies]
+embedded-graphics = "0.8.2"
