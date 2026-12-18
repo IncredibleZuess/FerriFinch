@@ -137,13 +137,13 @@ fn router_exhaustion_refill_reboot_and_clear() {
         let frame = router.send(0, ids, BROADCAST, Message::Text("test"), false)?;
         Ok(Header::parse(frame.as_bytes())?.0.id)
     };
+    let mut ids = session.take_ids().unwrap();
+    assert!(session.take_ids().is_none());
+    assert!(session.ids().is_none());
     for id in 1..=BATCH {
-        assert_eq!(send(session.ids().unwrap()), Ok(id));
+        assert_eq!(send(&mut ids), Ok(id));
     }
-    assert_eq!(
-        send(session.ids().unwrap()),
-        Err(finch_mesh::Error::IdsExhausted)
-    );
+    assert_eq!(send(&mut ids), Err(finch_mesh::Error::IdsExhausted));
     session.refill().unwrap();
     assert_eq!(send(session.ids().unwrap()), Ok(BATCH + 1));
     let mut store = Store::open(&mut flash).unwrap();

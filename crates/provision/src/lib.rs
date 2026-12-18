@@ -125,6 +125,12 @@ impl<'a, F: NorFlash> Provision<'a, F> {
         self.ids.as_mut()
     }
 
+    /// Transfer the remaining range to an owning router such as finch_runtime::App.
+    /// Call refill before reconnecting if no new batch is available.
+    pub fn take_ids(&mut self) -> Option<PacketIds> {
+        self.ids.take()
+    }
+
     /// Commit changes before enabling the first batch. Disable on an uncertain write.
     pub fn save(&mut self, settings: Settings) -> Result<(), Error<F::Error>> {
         self.store
