@@ -31,3 +31,31 @@ Label north at the top and show `map.radius_m()` and `map.observer()` locally.
 For each stored node, draw `map.node(point, received_s)` at the returned
 `(x, y)`. Skip `None`. Node positions expire 15 minutes after receipt.
 The map uses a spherical Earth and needs no network or tiles.
+
+## Request an aircraft snapshot
+
+Use a local readsb or dump1090 receiver. The SX1262 cannot receive ADS-B.
+These plots are incomplete and unsuitable for navigation.
+
+On a user request, run the host bridge once with the receiver's current file.
+
+```sh
+cargo run --locked --quiet --example aircraft < aircraft.json > snapshot.bin
+```
+
+The bridge reads up to 1 MiB of JSON and selects up to 24 positions by
+freshness before range filtering. It emits at most 224 bytes and never
+opens a transport. Forward one successful response over the application's
+requested snapshot transport. Do not broadcast or schedule updates.
+
+Pass the frame to `aircraft::Snapshot::decode(&bytes)`. On each redraw,
+show `snapshot.age_s(unix_s)` alongside the observer and scale. Draw each
+pixel returned by `snapshot.plots(&map, unix_s)`. Use synchronized UTC
+Unix seconds here. Hide aircraft until UTC is available. Future feeds,
+out-of-range positions and targets older than 60 seconds disappear.
+Target age includes feed age and the receiver's `seen_pos`.
+
+The little-endian header contains ASCII `FA`, version 1, a one-byte count
+and the feed's Unix timestamp as a u32. Each record contains latitude
+and longitude as signed i32 values in ten-millionths of a degree, then
+`seen_pos` rounded up to whole seconds as a u8. No observer position is sent.

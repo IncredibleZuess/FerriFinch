@@ -9,3 +9,10 @@ esp-hal = { version = "~1.2.2", features = ["esp32s3", "unstable"] }
 
 [dependencies]
 libm = "0.2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "aircraft"
+test = true

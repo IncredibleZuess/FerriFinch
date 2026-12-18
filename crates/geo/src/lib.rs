@@ -13,3 +13,5 @@ pub const FIX_TTL_S: u64 = 10;
 
 mod map;
 pub use map::{Map, NODE_TTL_S, Plot};
+
+pub mod aircraft;
