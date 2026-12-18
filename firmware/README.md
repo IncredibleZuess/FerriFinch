@@ -25,6 +25,13 @@ Cargo metadata selects local dependencies. Their manifests, crate READMEs,
 build scripts and source trees contribute to the ID. Paths are relative
 to the repository. Build output under `target/` is excluded.
 
+The pinned Cargo version hashes absolute paths for sibling dependencies.
+To make the image independent of checkout location, the script writes a
+build-only manifest under `target/source` and links the original sources,
+lockfile, linker script and crates beneath it. Edit the tracked files only.
+The [cross-checkout test](../tools/native-checks/README.md#compare-two-source-directories)
+compares the application, installer and checksums.
+
 Look in `target/xtensa-esp32s3-none-elf/release/` for the ELF
 `finch-boot`, its `.symbols` listing and `finch-boot.app.bin`. The script
 prints the ELF header, section sizes, app descriptor, esptool image
@@ -215,7 +222,8 @@ oldest sentence on overflow. Other inboxes reject the newest item.
 | Audio | 3,376 |
 | Keyboard | 1,056 |
 
-The ELF reserves 32,144 bytes for CPU0's stack and 24,576 for CPU1.
+The alpha.3 ELF reserves 32,144 bytes for CPU0’s stack and 24,576 for CPU1.
+The staged build reserves 32,176 bytes for CPU0 with the same frame sizes.
 On CPU0, the main poll frame uses 4,640 bytes. It calls `init_board`
 at 17,968 bytes, which calls `App::new` at 2,896 bytes. Their sum is
 25,504 bytes. Keep board construction separate from BLE task initialization

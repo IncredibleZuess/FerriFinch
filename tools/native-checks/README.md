@@ -67,3 +67,28 @@ linker flags, fixed descriptor timestamp and flash parameters.
 Only the verified SD installer and `SHA256SUMS` enter the workflow artifact.
 Keep the matching source tag for release. Publication, public download verification,
 and [hardware checks](../native-release/HARDWARE.md) remain separate.
+
+## Compare two source directories
+
+Run from a clean repository root with the ESP environment, uv and
+`LAUNCHER_REPO` configured above. Both builds below use committed files
+and an unpublished test version. Keep build outputs outside the source tree.
+
+```sh
+set -eu
+scratch=$(mktemp -d)
+git archive HEAD > "$scratch/source.tar"
+for name in first second-checkout; do
+    mkdir "$scratch/$name"
+    tar -xf "$scratch/source.tar" -C "$scratch/$name"
+    (cd "$scratch/$name" && python3 -B tools/native-checks/installer.py \
+        v0.0.0-alpha.1 "$scratch/$name-sd")
+done
+app=firmware/target/xtensa-esp32s3-none-elf/release/finch-boot.app.bin
+cmp "$scratch/first/$app" "$scratch/second-checkout/$app"
+diff -rq "$scratch/first-sd" "$scratch/second-checkout-sd"
+```
+
+The tag is part of the installer filename. Compare the same tag and toolchain
+in both directories. Published alpha.2 and alpha.3 predate the staging fix.
+Verify those releases against their published SHA256SUMS.
