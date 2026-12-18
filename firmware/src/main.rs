@@ -209,7 +209,7 @@ async fn screen<F: NorFlash>(
                 let app = session.app();
                 app.status(Some(battery.percent().get()), connection);
                 let reviewing = panel.console.reviewing();
-                panel.draw(app, link, frame).unwrap();
+                panel.draw(app, now, link, frame).unwrap();
                 display.flush(frame).await.unwrap();
                 light
                     .set_brightness(Percent::new(app.ui().settings().brightness))

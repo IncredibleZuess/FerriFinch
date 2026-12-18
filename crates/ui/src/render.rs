@@ -178,7 +178,7 @@ impl Ui {
             }
             Screen::Map => {
                 self.draw_map(d)?;
-                footer = "Up/Down zoom   Enter fix   Tab audio";
+                footer = "A aircraft  Up/Down zoom  Enter fix";
             }
             Screen::Audio => {
                 label(d, 6, 24, "Voice note", MINT)?;

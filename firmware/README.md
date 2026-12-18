@@ -122,6 +122,26 @@ rules or track airtime across reboots.
    every five minutes. Disconnect clears consent. On Map, press **Enter**
    to refresh and **Up** or **Down** to zoom.
 
+## Request an aircraft snapshot
+
+The SX1262 cannot receive ADS-B directly. Configure the [readsb or dump1090
+bridge](../crates/aircraft/README.md) on a separate receiver computer with
+a compatible Meshtastic radio. Select its node ID as the media peer in
+Setup before authorizing RF. The private secondary channel is named
+`FinchAir`. Use a separate random 16-byte key. The normal LongFast channel
+remains public.
+
+On Map, press **A** and type the 32 hexadecimal digits locally.
+**Enter** confirms the masked key. With fresh active RMC time, press
+**Enter** again to request one snapshot. **Up** and **Down** adjust range.
+**Esc** closes the view and cancels an unsent request. BLE pairing also
+closes the view. **Delete** in the view or an RF disconnect clears the
+confirmed key. No key is saved to flash. A query sends a timestamp and
+keeps the observer coordinates local. GPS sharing is a separate setting.
+
+The view expires stale data. It can miss nearby aircraft and channel
+members can forge replies. **Never use it for navigation or collision avoidance.**
+
 ## Audio and images
 
 - On Audio, press **R** to record one second of Pipit LPC10 half-rate
@@ -188,18 +208,18 @@ oldest sentence on overflow. Other inboxes reject the newest item.
 
 | Task pool | Static bytes |
 | --- | ---: |
-| Main including board and app | 11,792 |
+| Main including board and app | 12,224 |
 | BLE | 10,880 |
 | Heartbeat | 88 |
 | GNSS | 264 |
 | Audio | 3,376 |
 | Keyboard | 1,056 |
 
-The ELF reserves 32,744 bytes for CPU0's stack and 24,576 for CPU1.
-On CPU0, the main poll frame uses 2,768 bytes. It calls `init_board`
-at 17,120 bytes, which calls `App::new` at 2,896 bytes. Their sum is
-22,784 bytes. Keep board construction separate from BLE task initialization
-at 10,880 bytes and `App::connect` at 10,192 bytes. These figures come
+The ELF reserves 32,144 bytes for CPU0's stack and 24,576 for CPU1.
+On CPU0, the main poll frame uses 4,640 bytes. It calls `init_board`
+at 17,968 bytes, which calls `App::new` at 2,896 bytes. Their sum is
+25,504 bytes. Keep board construction separate from BLE task initialization
+at 10,880 bytes and `App::connect` at 6,352 bytes. These figures come
 from Xtensa `entry` instructions. Other calls, executor overhead and
 interrupts consume additional space. Only hardware can establish peak use.
 

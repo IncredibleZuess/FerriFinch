@@ -83,7 +83,7 @@ fn keys(board: &mut Device, panel: &mut Panel, keys: &[Key]) {
         let result = run(board.service(async |s| {
             change = panel.key(s, 0, key, |_| panic!("unexpected audio"));
             panel
-                .draw(s.app(), Link::Disconnected, &mut Frame::new())
+                .draw(s.app(), 0, Link::Disconnected, &mut Frame::new())
                 .unwrap();
         }));
         match (result, change) {
@@ -117,7 +117,7 @@ fn region_warning_pairing_peer_and_reboot_gate_transmissions() {
     );
     run(board.service(async |s| {
         panel
-            .draw(s.app(), Link::Pairing(42), &mut Frame::new())
+            .draw(s.app(), 0, Link::Pairing(42), &mut Frame::new())
             .unwrap();
     }))
     .unwrap();
@@ -152,10 +152,14 @@ fn pairing_masks_draft_and_offline_saves_fail() {
     run(board.service(async |s| {
         let mut frame = Frame::new();
         let mut expected = Frame::new();
-        panel.draw(s.app(), Link::Pairing(42), &mut frame).unwrap();
+        panel
+            .draw(s.app(), 0, Link::Pairing(42), &mut frame)
+            .unwrap();
         prompt(&mut expected, "BLE pairing", "000042").unwrap();
         assert!(frame.data() == expected.data());
-        panel.draw(s.app(), Link::Disconnected, &mut frame).unwrap();
+        panel
+            .draw(s.app(), 0, Link::Disconnected, &mut frame)
+            .unwrap();
         s.ui().draw(&mut expected).unwrap();
         assert!(frame.data() == expected.data());
     }))
@@ -327,4 +331,60 @@ fn image_enter_targets_only_the_configured_peer() {
     MockDriver::get().advance(Duration::from_secs(60));
     run(board.service(async |_| {})).unwrap();
     assert_eq!(chip.sent.borrow().len(), 1);
+}
+
+#[test]
+fn pairing_closes_aircraft_entry_and_cancels_an_unsent_query() {
+    let _clock = CLOCK.lock().unwrap();
+    let cut = Cell::new(None);
+    let mut flash = Flash::new(&cut, 1);
+    let mut store = Store::open(&mut flash).unwrap();
+    let chip = Chip::default();
+    let mut board = Board::new(&chip, Provision::boot(&mut store).unwrap()).unwrap();
+    let mut panel = Panel::new(17);
+    keys(&mut board, &mut panel, &[Tab, Right, Enter, Char('p')]);
+    for c in "0000002a".chars() {
+        keys(&mut board, &mut panel, &[Char(c)]);
+    }
+    keys(
+        &mut board,
+        &mut panel,
+        &[
+            Enter,
+            Char('c'),
+            Char('x'),
+            Char('y'),
+            Tab,
+            Tab,
+            Char('a'),
+            Char('b'),
+        ],
+    );
+    run(board.service(async |s| {
+        let app = s.app();
+        let mut frame = Frame::new();
+        let mut expected = Frame::new();
+        assert!(app.draw_aircraft(&mut expected, 0).unwrap());
+        panel.draw(app, 0, Link::Disconnected, &mut frame).unwrap();
+        assert!(frame.data() == expected.data());
+        panel.draw(app, 0, Link::Pairing(42), &mut frame).unwrap();
+        prompt(&mut expected, "BLE pairing", "000042").unwrap();
+        assert!(frame.data() == expected.data());
+        assert!(!app.draw_aircraft(&mut frame, 0).unwrap());
+        app.gnss(
+            0,
+            b"$GPRMC,123519,A,4807.038,N,01131.000,W,022.4,084.4,230394,003.1,W*78\n",
+        );
+        assert!(app.aircraft_key(0, Char('a')));
+        for c in "00112233445566778899aabbccddeeff".chars() {
+            assert!(app.aircraft_key(0, Char(c)));
+        }
+        assert!(app.aircraft_key(0, Enter));
+        assert!(app.aircraft_key(0, Enter));
+        panel.draw(app, 0, Link::Pairing(42), &mut frame).unwrap();
+        assert!(app.poll(0).unwrap().is_none());
+        assert!(!app.draw_aircraft(&mut frame, 0).unwrap());
+    }))
+    .unwrap();
+    assert!(chip.sent.borrow().is_empty());
 }

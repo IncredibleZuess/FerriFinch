@@ -6,11 +6,13 @@ FerriFinch is experimental Rust firmware for the 8 MiB M5Stack Cardputer-Adv wit
 
 ## Native Rust preview for M5Launcher 3.1.0
 
-**[Download v0.1.0-alpha.2 for microSD](https://github.com/IncredibleZuess/FerriFinch/releases/download/v0.1.0-alpha.2/FerriFinch-v0.1.0-alpha.2-Cardputer-Adv-M5Launcher-3.1.bin)** · [Checksums](https://github.com/IncredibleZuess/FerriFinch/releases/download/v0.1.0-alpha.2/SHA256SUMS) · [Release notes](https://github.com/IncredibleZuess/FerriFinch/releases/tag/v0.1.0-alpha.2)
+**[Download v0.1.0-alpha.3 for microSD](https://github.com/IncredibleZuess/FerriFinch/releases/download/v0.1.0-alpha.3/FerriFinch-v0.1.0-alpha.3-Cardputer-Adv-M5Launcher-3.1.bin)** · [Checksums](https://github.com/IncredibleZuess/FerriFinch/releases/download/v0.1.0-alpha.3/SHA256SUMS) · [Release notes](https://github.com/IncredibleZuess/FerriFinch/releases/tag/v0.1.0-alpha.3)
 
 **Hardware testing is pending.** Read the [backup and recovery guide](tools/native-release/HARDWARE.md) before installation. Use M5Launcher’s SD installer only. Direct flashing can overwrite Launcher. Stop if `ffprefs` is in use or Launcher needs to reclaim other data. The native and hybrid releases use incompatible settings formats.
 
 [Board controls and build instructions](firmware/README.md) · [Storage isolation](crates/storage/README.md#isolation-and-recovery) · [Offline verification](tools/native-release/README.md)
+
+On Map, press **A** for [on-demand aircraft snapshots](firmware/README.md#request-an-aircraft-snapshot). This requires an external receiver and a private bridge channel. Never use these plots for navigation.
 
 RF and location sharing start off. LongFast is public. Keep RF off unless the antenna, oscillator and regional settings are confirmed.
 

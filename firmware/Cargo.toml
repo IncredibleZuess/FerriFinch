@@ -50,3 +50,7 @@ xtensa-lx = "=0.13.0"
 
 [profile.release]
 debug = 2
+
+# Preserve the 960 KiB app slot allocated by v0.1.0-alpha.2.
+[profile.release.package.finch-boot]
+opt-level = "s"

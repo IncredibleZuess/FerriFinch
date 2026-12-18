@@ -102,17 +102,20 @@ impl Panel {
     }
 
     pub fn shutdown_fault(&mut self, app: &mut App) {
+        app.cancel_aircraft();
         self.mode = Mode::ShutdownFault;
         app.audio(Audio::Unavailable);
     }
 
     pub fn draw<D: DrawTarget<Color = Rgb565>>(
         &mut self,
-        app: &App,
+        app: &mut App,
+        now: u64,
         link: Link,
         frame: &mut D,
     ) -> Result<(), D::Error> {
         if let Link::Pairing(value) = link {
+            app.cancel_aircraft();
             self.console.cancel();
             let title = if self.mode == Mode::ShutdownFault {
                 "Mic fault! Power off"
@@ -120,6 +123,9 @@ impl Panel {
                 "BLE pairing"
             };
             return prompt(frame, title, &digits(value));
+        }
+        if self.mode != Mode::ShutdownFault && app.draw_aircraft(frame, now)? {
+            return Ok(());
         }
         self.console.draw(app.ui(), frame)?;
         if self.console.is_open() && self.mode != Mode::ShutdownFault {
@@ -167,6 +173,9 @@ impl Panel {
         submit: impl FnOnce(Request<'_>) -> bool,
     ) -> Option<RadioChange> {
         self.notice = None;
+        if self.mode != Mode::ShutdownFault && session.app().aircraft_key(now, key) {
+            return None;
+        }
         let screen = session.ui().screen();
         let peer = self.console.peer();
         match self.console.key(screen, key) {

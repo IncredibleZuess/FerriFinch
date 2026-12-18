@@ -1370,6 +1370,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "finch-aircraft"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "finch-geo",
+ "finch-mesh",
+ "heapless 0.9.4",
+]
+
+[[package]]
 name = "finch-boot"
 version = "0.1.0"
 dependencies = [
@@ -1496,6 +1506,8 @@ dependencies = [
 name = "finch-runtime"
 version = "0.1.0"
 dependencies = [
+ "embedded-graphics",
+ "finch-aircraft",
  "finch-geo",
  "finch-image",
  "finch-mesh",
@@ -1503,6 +1515,7 @@ dependencies = [
  "finch-ui",
  "finch-voice",
  "heapless 0.9.4",
+ "zeroize",
 ]
 
 [[package]]
