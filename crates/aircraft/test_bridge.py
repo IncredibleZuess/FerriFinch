@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from meshtastic.mesh_interface import MeshInterface
+from meshtastic.protobuf.channel_pb2 import Channel
 from meshtastic.protobuf.mesh_pb2 import MeshPacket, MyNodeInfo
+from meshtastic.util import DEFAULT_KEY, generate_channel_hash
 from pubsub import pub
 
 from bridge import Bridge, PRIVATE_APP
@@ -22,6 +24,12 @@ class BridgeTest(unittest.TestCase):
         self.feed = Path(directory.name) / "aircraft.json"
         self.radio = MeshInterface()
         self.radio.myInfo = MyNodeInfo(my_node_num=42)
+        primary = Channel(role=Channel.PRIMARY)
+        primary.settings.psk = bytes([1])
+        self.air = Channel(index=2, role=Channel.SECONDARY)
+        self.air.settings.name = "FinchAir"
+        self.air.settings.psk = bytes(range(16))
+        self.radio.localNode.channels = [primary, Channel(), self.air]
         self.radio.isConnected.set()
         self.radio._sendToRadio = Mock()
         self.bridge = Bridge(self.radio, 17, 2, self.feed, Path("target/debug/examples/aircraft"))
@@ -32,6 +40,23 @@ class BridgeTest(unittest.TestCase):
 
     def deliver(self, packet):
         self.bridge.on_receive({"raw": packet}, self.radio)
+
+    def test_reject_public_missing_and_colliding_channels(self):
+        collision = generate_channel_hash("LongFast", bytes([1])) ^ generate_channel_hash("FinchAir", b"")
+        for key in [b"", bytes(16), bytes([1]), DEFAULT_KEY, bytes([collision]) + bytes(15)]:
+            self.air.settings.psk = key
+            with self.assertRaises(ValueError):
+                Bridge(self.radio, 17, 2, self.feed, None)
+        self.air.settings.psk = bytes(range(16))
+        self.air.settings.name = "LongFast"
+        with self.assertRaises(ValueError):
+            Bridge(self.radio, 17, 2, self.feed, None)
+
+    def test_public_channel_change_cancels_reply(self):
+        self.feed.write_text(json.dumps({"now": self.now, "aircraft": []}))
+        self.air.settings.psk = bytes([1])
+        self.deliver(self.query)
+        self.radio._sendToRadio.assert_not_called()
 
     def test_reserved_nodes(self):
         for reserved in [*range(10), 0xFFFFFFFF]:
@@ -52,6 +77,7 @@ class BridgeTest(unittest.TestCase):
         self.radio._sendToRadio.assert_called_once()
         sent = self.radio._sendToRadio.call_args.args[0].packet
         self.assertEqual((sent.to, sent.channel, sent.decoded.portnum), (17, 2, 256))
+        self.assertEqual(sent.hop_limit, 0)
         self.assertFalse(sent.want_ack or sent.decoded.want_response)
         expected = b"AR1e\0\0\0FA\x01\x18" + self.now.to_bytes(4, "little") + bytes(216)
         self.assertEqual(sent.decoded.payload, expected)

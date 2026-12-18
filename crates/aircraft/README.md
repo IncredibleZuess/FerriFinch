@@ -33,19 +33,27 @@ airtime checks for hardware testing.
    `seen_pos`. The encoder reads at most 1 MiB plus one overflow byte.
 2. Configure a trusted private secondary channel on the serial stock
    Meshtastic radio. Match the board's region, modem, frequency, resolved
-   channel name `FinchAir` and 16-byte private PSK. Use compatible AES-CTR mode with MQTT off. Use a
+   channel name `FinchAir` and 16-byte private PSK. Disable both MQTT
+   directions on the channel. Use compatible AES-CTR mode. Use a
    distinct board identity without a stored PKI key on the radio. Automatic
    PKI, signatures or CCM can prevent delivery. Disable any independent
    location announcements on the stock radio.
 3. After building the encoder above, set the serial device, allowed board
-   node number in decimal or 0x hex (10 through 0xfffffffe on both ends), channel index 1 through 7 and feed
-   path locally. The following command opens the radio and enables replies.
+   node number in decimal or 0x hex, channel index 1 through 7 and feed
+   path locally. Use distinct node numbers from 10 through 0xfffffffe.
+   The following command opens the radio and enables replies.
    Stop it with Ctrl+C.
 
 ```sh
 python bridge.py --device "$DEVICE" --peer "$CARDPUTER" --channel "$CHANNEL" \
   --feed "$FEED" --encoder "$PWD/target/debug/examples/aircraft"
 ```
+
+The bridge checks the radio's channel settings at startup and before
+sending. It assumes index zero is the primary and an unnamed primary uses
+LongFast. It rejects public indexed keys, an empty key, primary key reuse
+and a channel hash collision. Restart after any radio configuration change.
+Requests and replies use zero hops.
 
 The bridge reads the file only for an accepted request. It selects the
 24 freshest positions before local range filtering. A nearer target may
