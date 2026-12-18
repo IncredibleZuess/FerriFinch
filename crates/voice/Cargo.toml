@@ -6,7 +6,17 @@ publish = false
 
 [dependencies]
 pipit = { version = "=0.2.1", default-features = false }
+finch-sstv = { path = "../sstv" }
+finch-image = { path = "../image" }
 
 [target.'cfg(target_arch = "xtensa")'.dependencies]
 cardputer-adv = "=0.5.0"
 embassy-time = "0.5"
+embassy-sync = "0.8"
+embassy-futures = "0.1"
+
+[target.'cfg(not(target_arch = "xtensa"))'.dev-dependencies]
+critical-section = { version = "1", features = ["std"] }
+embassy-sync = "0.8"
+embassy-futures = "0.1"
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }

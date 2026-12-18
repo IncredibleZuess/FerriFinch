@@ -5,7 +5,7 @@
 use pipit::lpc10::half::{Decoder, Encoder, SUPERFRAME_BYTES, SUPERFRAME_SAMPLES};
 
 pub mod audio;
-#[cfg(target_arch = "xtensa")]
+#[cfg(any(target_arch = "xtensa", test))]
 pub mod board;
 mod packet;
 pub use packet::{MAX_PACKET, ReceiveError, Receiver};
