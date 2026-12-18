@@ -1,10 +1,12 @@
 //! Cardputer-Adv ES8311 and I2S adapter. Give one task exclusive ownership.
+mod driver;
 use crate::{
     MAX_SAMPLES, Note,
     audio::{Capture, I2S_RATE, Playback},
 };
 #[cfg(target_arch = "xtensa")]
 use cardputer_adv::{AudioPins, Decibels, I2cBus, Percent};
+pub use driver::{Command, Control, Event};
 #[cfg(all(test, not(target_arch = "xtensa")))]
 #[path = "board_tests.rs"]
 mod cardputer_adv;
@@ -133,7 +135,11 @@ impl Voice {
         if self.microphone(false).await.is_err() && self.microphone(false).await.is_err() {
             return Err(Error::Shutdown);
         }
-        result
+        result?;
+        if stop.try_take().is_some() {
+            return Err(Error::Stopped);
+        }
+        Ok(())
     }
 
     async fn microphone(&mut self, on: bool) -> Result<(), Error> {
@@ -153,6 +159,9 @@ impl Voice {
         pcm: &mut [i16],
         stop: &StopSignal,
     ) -> Result<(), Error> {
+        if stop.try_take().is_some() {
+            return Err(Error::Stopped);
+        }
         let mut playback = Playback::new(note.decode(pcm).map_err(Error::Voice)?);
         let mut drain = DMA_FRAMES;
         let done = Cell::new(false);

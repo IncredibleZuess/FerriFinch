@@ -26,7 +26,7 @@ pub enum Error {
 }
 
 /// A complete Pipit LPC10 half-rate note. Only the last frame can have padding.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     samples: u16,
     data: [u8; CAPACITY],
