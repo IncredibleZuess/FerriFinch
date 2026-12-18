@@ -4,6 +4,10 @@
 //! Bounded Cardputer UI. Feed events in order and handle each returned action
 //! before processing the next input. The firmware owns all I/O and RF policy.
 
+#[cfg(target_arch = "xtensa")]
+pub mod board;
+mod render;
+
 use heapless::{Deque, String, Vec};
 
 const COLUMNS: usize = 38;
@@ -315,6 +319,12 @@ impl Ui {
         use Key::*;
         use Screen::*;
         match (self.screen, key) {
+            (Audio, Tab | Escape)
+                if matches!(self.audio, crate::Audio::Recording | crate::Audio::Playing) =>
+            {
+                self.show(Messages);
+                return Some(Action::Stop);
+            }
             (screen, Tab) => self.show(match screen {
                 Messages | Compose => Settings,
                 Settings => Image,

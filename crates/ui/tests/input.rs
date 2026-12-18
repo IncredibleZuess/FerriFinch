@@ -158,4 +158,7 @@ fn media_actions_require_the_right_state() {
     assert_eq!(ui.update(Key(Enter)), Some(Action::Stop));
     ui.update(Event::Audio(Audio::Recorded));
     assert_eq!(ui.update(Key(Char('p'))), Some(Action::Play));
+    ui.update(Event::Audio(Audio::Playing));
+    assert_eq!(ui.update(Key(Tab)), Some(Action::Stop));
+    assert_eq!(ui.screen(), Screen::Messages);
 }
