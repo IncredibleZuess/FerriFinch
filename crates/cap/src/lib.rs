@@ -48,7 +48,7 @@ enum State {
 
 pub struct Session<'a, F> {
     app: App,
-    provision: Provision<'a, F>,
+    provision: Option<Provision<'a, F>>,
     state: State,
 }
 
@@ -64,7 +64,10 @@ impl<F: NorFlash> Session<'_, F> {
     }
 
     pub fn settings(&self) -> Settings {
-        self.provision.settings()
+        self.provision
+            .as_ref()
+            .map(Provision::settings)
+            .unwrap_or_default()
     }
 
     pub fn connected(&self) -> bool {
@@ -132,6 +135,8 @@ impl<F: NorFlash> Session<'_, F> {
         }
         if settings != self.settings() {
             self.provision
+                .as_mut()
+                .ok_or(Error::Storage(ProvisionError::Disabled))?
                 .save(settings)
                 .map_err(|e| self.storage_fault(e))?;
         }
@@ -156,9 +161,17 @@ impl<F, R: Radio> Drop for Board<'_, F, R> {
 }
 
 impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
-    pub fn new(mut radio: R, provision: Provision<'a, F>) -> Result<Self, Error<F::Error>> {
+    /// Without storage, keep local loopback available and reject saves and RF grants.
+    pub fn new(
+        mut radio: R,
+        provision: impl Into<Option<Provision<'a, F>>>,
+    ) -> Result<Self, Error<F::Error>> {
+        let provision = provision.into();
         radio.reset().map_err(Error::Radio)?;
-        let settings = provision.settings();
+        let settings = provision
+            .as_ref()
+            .map(Provision::settings)
+            .unwrap_or_default();
         let mut app = App::new(finch_ui::Settings {
             region: settings.region.map(|region| match region {
                 Region::Eu868 => "EU_868",
@@ -167,13 +180,18 @@ impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
             brightness: settings.brightness(),
             share_position: false,
         });
-        app.radio_off(false);
+        let state = if provision.is_some() {
+            app.radio_off(false);
+            State::Offline
+        } else {
+            State::StorageFault
+        };
         Ok(Self {
             radio,
             session: Session {
                 app,
                 provision,
-                state: State::Offline,
+                state,
             },
         })
     }
@@ -216,14 +234,17 @@ impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
             .settings()
             .radio()
             .ok_or(Error::Storage(ProvisionError::Disabled))?;
-        if s.provision.ids().is_none() {
-            s.provision.refill().map_err(|e| {
-                s.app.radio_off(true);
-                s.storage_fault(e)
-            })?;
-        }
-        let ids = s
+        let provision = s
             .provision
+            .as_mut()
+            .ok_or(Error::Storage(ProvisionError::Disabled))?;
+        if provision.ids().is_none()
+            && let Err(e) = provision.refill()
+        {
+            s.app.radio_off(true);
+            return Err(s.storage_fault(e));
+        }
+        let ids = provision
             .take_ids()
             .ok_or(Error::Storage(ProvisionError::Disabled))?;
         if let Err(e) = self.radio.init(region, clock).await {

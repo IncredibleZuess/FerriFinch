@@ -45,7 +45,7 @@ loop {
 ```
 
 - Keep the cap in reset on mount or boot failure. The example reports the
-  failure and parks. For local use, run a separate offline `App` in that case.
+  failure and parks. For local loopback, use `Board::new(cap, None)` with the flash type specified. It refuses saves and RF grants.
 - Use `s.key(key)` for all keyboard input. It completes settings requests with
   `App::persisted` and returns media commands. GPS consent stays in RAM.
   A change to consent alone skips flash. Use `s.app().phone_text(to, text)`

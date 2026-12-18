@@ -431,3 +431,22 @@ fn failed_reconnect_reservation_never_releases_reset() {
     assert_eq!(chip.starts.get(), 1);
     assert!(chip.ready.get().is_none());
 }
+
+#[test]
+fn missing_storage_rejects_saves_and_radio_grants() {
+    let _clock = CLOCK.lock().unwrap();
+    let chip = Chip::default();
+    let mut board: TestBoard = Board::new(&chip, None).unwrap();
+    run(board.service(async |s| {
+        for key in [Char('x'), Enter, Tab, Right] {
+            s.key(key).unwrap();
+        }
+        assert_eq!(s.ui().message(), Some(("Loopback", "x")));
+        assert_eq!(s.key(Enter), Err(Error::Storage(ProvisionError::Disabled)));
+        assert_eq!(s.ui().settings().region, None);
+    }))
+    .unwrap();
+    assert!(board.set_clock(Some(Clock::Crystal)).is_err());
+    assert!(run(board.connect(10, channel(), None, false)).is_err());
+    assert_eq!(chip.starts.get(), 0);
+}
