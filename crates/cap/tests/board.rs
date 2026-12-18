@@ -431,3 +431,60 @@ fn failed_reconnect_reservation_never_releases_reset() {
     assert_eq!(chip.starts.get(), 1);
     assert!(chip.ready.get().is_none());
 }
+
+#[test]
+fn missing_storage_rejects_saves_and_radio_grants() {
+    let _clock = CLOCK.lock().unwrap();
+    let chip = Chip::default();
+    let mut board: TestBoard = Board::new(&chip, None).unwrap();
+    run(board.service(async |s| {
+        for key in [Char('x'), Enter, Tab, Right] {
+            s.key(key).unwrap();
+        }
+        assert_eq!(s.ui().message(), Some(("Loopback", "x")));
+        assert_eq!(s.key(Enter), Err(Error::Storage(ProvisionError::Disabled)));
+        assert_eq!(s.ui().settings().region, None);
+    }))
+    .unwrap();
+    assert!(board.set_clock(Some(Clock::Crystal)).is_err());
+    assert!(run(board.connect(10, channel(), None, false)).is_err());
+    assert_eq!(chip.starts.get(), 0);
+}
+
+#[test]
+fn deferred_save_waits_for_radio_completion_and_fault_revokes_rf() {
+    let _clock = CLOCK.lock().unwrap();
+    let cut = Cell::new(None);
+    let mut flash = Flash::new(&cut, 1);
+    let chip = Chip::default();
+    let mut store = Store::open(&mut flash).unwrap();
+    let mut board = configured(&chip, &mut store);
+    board.defer_saves();
+    chip.delay.set(100);
+    let mut ticks = 0;
+    run(board.service(async |s| {
+        ticks += 1;
+        if ticks == 2 {
+            for key in [Tab, Down, Down, Right, Enter] {
+                s.key(key).unwrap();
+            }
+        }
+        if ticks >= 2 {
+            assert!(s.saving());
+            assert_eq!(s.settings().brightness(), 80);
+        }
+    }))
+    .unwrap();
+    assert!(ticks > 2);
+    assert_eq!(board.session().settings().brightness(), 90);
+    assert!(board.session().connected());
+    cut.set(Some(0));
+    let result = run(board.service(async |s| {
+        s.key(Left).unwrap();
+        s.key(Enter).unwrap();
+        assert!(s.saving());
+    }));
+    assert!(matches!(result, Err(Error::Storage(_))));
+    assert!(!board.session().connected());
+    assert!(chip.ready.get().is_none());
+}

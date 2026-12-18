@@ -48,8 +48,10 @@ enum State {
 
 pub struct Session<'a, F> {
     app: App,
-    provision: Provision<'a, F>,
+    provision: Option<Provision<'a, F>>,
     state: State,
+    defer_saves: bool,
+    pending: Option<Save>,
 }
 
 impl<F: NorFlash> Session<'_, F> {
@@ -64,7 +66,10 @@ impl<F: NorFlash> Session<'_, F> {
     }
 
     pub fn settings(&self) -> Settings {
-        self.provision.settings()
+        self.provision
+            .as_ref()
+            .map(Provision::settings)
+            .unwrap_or_default()
     }
 
     pub fn connected(&self) -> bool {
@@ -73,14 +78,29 @@ impl<F: NorFlash> Session<'_, F> {
 
     /// Revoke RF permission. During service this aborts the current operation.
     pub fn disconnect(&mut self) {
+        self.pending = None;
         self.app.radio_off(self.state == State::StorageFault);
         if self.connected() {
             self.state = State::Offline;
         }
     }
 
+    pub fn saving(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn key(&mut self, key: Key) -> Result<Option<Command>, Error<F::Error>> {
+        if self.saving() {
+            return Err(Error::App(AppError::Busy));
+        }
         match self.app.key(now(), key) {
+            Ok(Some(Command::Persist(save))) if self.defer_saves => {
+                if self.connected() && save.settings.region != self.ui().settings().region {
+                    self.state = State::Offline;
+                }
+                self.pending = Some(save);
+                Ok(None)
+            }
             Ok(Some(Command::Persist(save))) => {
                 self.persist(save)?;
                 Ok(None)
@@ -95,6 +115,13 @@ impl<F: NorFlash> Session<'_, F> {
             self.disconnect();
         }
         Error::App(error)
+    }
+
+    fn finish_save(&mut self) -> Result<(), Error<F::Error>> {
+        if let Some(save) = self.pending.take() {
+            self.persist(save)?;
+        }
+        Ok(())
     }
 
     fn persist(&mut self, request: Save) -> Result<(), Error<F::Error>> {
@@ -132,6 +159,8 @@ impl<F: NorFlash> Session<'_, F> {
         }
         if settings != self.settings() {
             self.provision
+                .as_mut()
+                .ok_or(Error::Storage(ProvisionError::Disabled))?
                 .save(settings)
                 .map_err(|e| self.storage_fault(e))?;
         }
@@ -156,26 +185,49 @@ impl<F, R: Radio> Drop for Board<'_, F, R> {
 }
 
 impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
-    pub fn new(mut radio: R, provision: Provision<'a, F>) -> Result<Self, Error<F::Error>> {
+    /// Without storage, keep local loopback available and reject saves and RF grants.
+    #[inline(always)]
+    pub fn new(
+        mut radio: R,
+        provision: impl Into<Option<Provision<'a, F>>>,
+    ) -> Result<Self, Error<F::Error>> {
+        let provision = provision.into();
         radio.reset().map_err(Error::Radio)?;
-        let settings = provision.settings();
-        let mut app = App::new(finch_ui::Settings {
-            region: settings.region.map(|region| match region {
-                Region::Eu868 => "EU_868",
-                Region::Us => "US",
-            }),
-            brightness: settings.brightness(),
-            share_position: false,
-        });
-        app.radio_off(false);
-        Ok(Self {
+        let settings = provision
+            .as_ref()
+            .map(Provision::settings)
+            .unwrap_or_default();
+        let mut board = Self {
             radio,
             session: Session {
-                app,
+                app: App::new(finch_ui::Settings {
+                    region: settings.region.map(|region| match region {
+                        Region::Eu868 => "EU_868",
+                        Region::Us => "US",
+                    }),
+                    brightness: settings.brightness(),
+                    share_position: false,
+                }),
+                state: if provision.is_some() {
+                    State::Offline
+                } else {
+                    State::StorageFault
+                },
                 provision,
-                state: State::Offline,
+                defer_saves: false,
+                pending: None,
             },
-        })
+        };
+        if board.session.state == State::Offline {
+            board.session.app.radio_off(false);
+        }
+        Ok(board)
+    }
+
+    /// Complete saves outside the callback and any in-flight radio operation.
+    /// While Session::saving(), leave further keys queued. Service reports errors.
+    pub fn defer_saves(&mut self) {
+        self.session.defer_saves = true;
     }
 
     pub fn session(&self) -> &Session<'a, F> {
@@ -216,14 +268,17 @@ impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
             .settings()
             .radio()
             .ok_or(Error::Storage(ProvisionError::Disabled))?;
-        if s.provision.ids().is_none() {
-            s.provision.refill().map_err(|e| {
-                s.app.radio_off(true);
-                s.storage_fault(e)
-            })?;
-        }
-        let ids = s
+        let provision = s
             .provision
+            .as_mut()
+            .ok_or(Error::Storage(ProvisionError::Disabled))?;
+        if provision.ids().is_none()
+            && let Err(e) = provision.refill()
+        {
+            s.app.radio_off(true);
+            return Err(s.storage_fault(e));
+        }
+        let ids = provision
             .take_ids()
             .ok_or(Error::Storage(ProvisionError::Disabled))?;
         if let Err(e) = self.radio.init(region, clock).await {
@@ -250,22 +305,31 @@ impl<'a, F: NorFlash, R: Radio> Board<'a, F, R> {
     ) -> Result<Event, Error<F::Error>> {
         let connected = self.session.connected();
         tick(&mut self.session).await;
+        if connected && !self.session.connected() {
+            self.radio.reset().map_err(Error::Radio)?;
+        }
+        if let Err(error) = self.session.finish_save() {
+            self.radio.reset().map_err(Error::Radio)?;
+            return Err(error);
+        }
         if !self.session.connected() {
-            if connected {
-                self.radio.reset().map_err(Error::Radio)?;
-            }
             self.session.app.poll(now()).map_err(Error::App)?;
             Timer::after_millis(UI_TICK_MS).await;
             return Ok(Event::Idle);
         }
         let result = self.step(tick).await;
         if matches!(result, Err(Error::Radio(_))) {
+            self.session.pending = None;
             self.session.state = State::Offline;
             self.session.app.radio_off(true);
-        }
-        if !self.session.connected() {
             self.radio.reset().map_err(Error::Radio)?;
+            return result;
         }
+        let saved = self.session.finish_save();
+        if !self.session.connected() {
+            self.disconnect()?;
+        }
+        saved?;
         result
     }
 
@@ -329,8 +393,14 @@ async fn wait<'a, F: NorFlash, T>(
             Either::Second(result) => return Some(result),
             Either::First(_) => {
                 tick(session).await;
-                if transmitting && sharing && !session.app.ui().settings().share_position {
-                    session.disconnect();
+                let consent = session.pending.as_ref().map_or_else(
+                    || session.ui().settings().share_position,
+                    |save| save.settings.share_position,
+                );
+                if session.connected() && transmitting && sharing && !consent {
+                    // Drop the operation now. Service commits any pending save
+                    // before radio_off clears the runtime's pending settings.
+                    session.state = State::Offline;
                 }
                 if !session.connected() {
                     return None;

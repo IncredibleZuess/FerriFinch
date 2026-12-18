@@ -3,14 +3,14 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal}
 use finch_boot::panel::{Panel, Request};
 use finch_runtime::App;
 use finch_voice::{
-    MAX_SAMPLES, RATE,
+    RATE,
     board::{Command, Control, Error, Event, Voice},
 };
 use static_cell::ConstStaticCell;
 
 static AUDIO: Control = Control::new();
 static READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static PCM: ConstStaticCell<[i16; MAX_SAMPLES]> = ConstStaticCell::new([0; MAX_SAMPLES]);
+static PCM: ConstStaticCell<[i16; RATE]> = ConstStaticCell::new([0; RATE]);
 
 #[embassy_executor::task]
 pub async fn run(pins: AudioPins, bus: &'static I2cBus) {
@@ -41,7 +41,7 @@ pub fn update(panel: &mut Panel, app: &mut App) -> bool {
     };
     panel.notice = match result {
         Ok(Event::Recorded(note)) => {
-            panel.note = Some(note);
+            panel.recorded(note);
             None
         }
         Ok(Event::Thumbnail(bitmap)) => {

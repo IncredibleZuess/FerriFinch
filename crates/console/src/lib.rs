@@ -49,6 +49,18 @@ impl Console {
         self.peer
     }
 
+    pub fn is_open(&self) -> bool {
+        !matches!(self.overlay, Overlay::Closed)
+    }
+
+    pub fn reviewing(&self) -> bool {
+        matches!(self.overlay, Overlay::Review(_))
+    }
+
+    pub fn revoke(&mut self) {
+        self.clock = None;
+    }
+
     pub fn cancel(&mut self) {
         self.overlay = Overlay::Closed;
     }

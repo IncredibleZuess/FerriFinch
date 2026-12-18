@@ -66,7 +66,12 @@ impl Console {
                 line(43, "Check the oscillator on your cap.", AMBER)?;
                 line(57, "Wrong voltage can damage hardware.", AMBER)?;
                 line(76, "LongFast is public.", AMBER)?;
-                line(93, "Use only a permitted RF region.", INK)?;
+                let region = ui.settings().region.unwrap_or("Unset");
+                line(
+                    93,
+                    &format!(38; "Saved region: {region}   Check limits").unwrap(),
+                    INK,
+                )?;
                 line(120, "Y authorize   0 disable   Esc cancel", MINT)?;
                 self.overlay = Overlay::Confirm(*clock);
                 Ok(())

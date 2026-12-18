@@ -208,3 +208,28 @@ fn full_queues_preserve_accepted_packets() {
     }
     assert!(s.read().unwrap().is_empty());
 }
+
+#[test]
+fn radio_changes_coalesce_and_survive_resync() {
+    let mut s = live();
+    let before = s.from_num().unwrap();
+    s.set_radio(1, false);
+    s.set_radio(3, false);
+    s.set_radio(3, false);
+    assert_eq!(s.from_num(), Ok(before + 2));
+    let config = s.read().unwrap();
+    assert_eq!(&config[..], &[42, 8, 50, 6, 8, 1, 56, 3, 64, 3]);
+    assert!(s.read().unwrap().is_empty());
+    s.disconnect();
+    s.authenticated();
+    s.write(&fixture("sync")).unwrap();
+    for _ in 0..4 {
+        s.read().unwrap();
+    }
+    assert_eq!(s.read().unwrap(), config);
+    s.set_radio(1, true);
+    while !s.is_live() {
+        s.read().unwrap();
+    }
+    assert_eq!(&s.read().unwrap()[..], fixture("config"));
+}

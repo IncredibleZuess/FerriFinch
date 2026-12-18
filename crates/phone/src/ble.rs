@@ -178,9 +178,7 @@ async fn connected(
                 _ => {}
             }
         }
-        if session.is_live() {
-            bridge.poll(session);
-        }
+        bridge.poll(session);
         if let Ok(num) = session.from_num()
             && num != last_num
         {

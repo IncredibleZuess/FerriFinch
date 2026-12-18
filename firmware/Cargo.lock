@@ -732,6 +732,7 @@ dependencies = [
  "critical-section",
  "document-features",
  "embassy-time-driver",
+ "embassy-time-queue-utils",
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -1379,15 +1380,20 @@ dependencies = [
  "embassy-sync 0.8.0",
  "embassy-time",
  "embedded-graphics",
+ "embedded-storage",
  "esp-alloc",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-println",
  "esp-rtos",
+ "esp-storage",
+ "finch-cap",
+ "finch-console",
  "finch-geo",
  "finch-image",
  "finch-mesh",
  "finch-phone",
+ "finch-provision",
  "finch-radio",
  "finch-runtime",
  "finch-sstv",
@@ -1395,9 +1401,39 @@ dependencies = [
  "finch-ui",
  "finch-voice",
  "heapless 0.9.4",
+ "md-5",
  "sha2",
  "static_cell",
  "xtensa-lx",
+]
+
+[[package]]
+name = "finch-cap"
+version = "0.1.0"
+dependencies = [
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "embedded-storage",
+ "esp-hal",
+ "finch-geo",
+ "finch-mesh",
+ "finch-provision",
+ "finch-radio",
+ "finch-runtime",
+ "finch-ui",
+ "heapless 0.9.4",
+]
+
+[[package]]
+name = "finch-console"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "finch-radio",
+ "finch-ui",
+ "heapless 0.9.4",
 ]
 
 [[package]]
@@ -1434,6 +1470,16 @@ dependencies = [
  "heapless 0.9.4",
  "static_cell",
  "trouble-host",
+]
+
+[[package]]
+name = "finch-provision"
+version = "0.1.0"
+dependencies = [
+ "embedded-storage",
+ "finch-mesh",
+ "finch-radio",
+ "finch-store",
 ]
 
 [[package]]
