@@ -9,7 +9,7 @@ use embedded_graphics::{
 };
 use finch_mesh::{BROADCAST, Channel, Frame, Header, MAX_DATA, Message, PacketIds, Position};
 use finch_radio::Region;
-use finch_runtime::{App, Command, Error, Output, Save, airtime_ms};
+use finch_runtime::{App, Command, Error, NoteResult, Output, Save, airtime_ms};
 use finch_ui::{
     Audio,
     Key::{self, *},
@@ -450,4 +450,222 @@ fn shutdown_discards_mixed_work_even_after_reconnect() {
     app.phone_text(BROADCAST, "back").unwrap();
     let frame = tx(&mut app, 310_000);
     assert_eq!(Header::parse(frame.as_bytes()).unwrap().0.id, 101);
+}
+
+fn voice_note(samples: usize) -> finch_voice::Note {
+    let pcm: Vec<_> = (0..samples).map(|i| ((i % 64) as i16 - 32) * 500).collect();
+    finch_voice::Note::encode(&pcm).unwrap()
+}
+
+fn private(frame: &Frame) -> Vec<u8> {
+    let mut scratch = [0; MAX_DATA];
+    let packet = channel().decode(frame.as_bytes(), &mut scratch).unwrap();
+    assert!(!packet.header.want_ack);
+    let Message::Private(data) = packet.message else {
+        panic!()
+    };
+    data.to_vec()
+}
+
+#[test]
+fn voice_retries_only_the_lost_fragment_with_a_new_mesh_id() {
+    for lost in 0..2 {
+        let mut a = online(1, Some(2), false);
+        let mut b = online(2, Some(1), false);
+        let note = voice_note(16_000);
+        a.send_note(0, &note).unwrap();
+        assert_eq!(a.send_note(0, &note), Err(Error::Busy));
+        let mut buf = [0; finch_voice::MAX_PACKET];
+        for (i, index) in [0, 1, lost].into_iter().enumerate() {
+            let now = i as u64 * 30_000;
+            let frame = tx(&mut a, now);
+            let h = Header::parse(frame.as_bytes()).unwrap().0;
+            assert_eq!((h.to, h.id, h.hop_limit), (2, 2 + i as u32, 2));
+            assert_eq!(private(&frame), note.packet(1, index, &mut buf).unwrap());
+            if i == lost {
+                continue;
+            }
+            b.receive(now + 2100, frame.as_bytes()).unwrap();
+            if i < 2 {
+                assert!(b.take_received_note().is_none());
+            }
+            let receipt = tx(&mut b, now + 2100);
+            let seen = if i == 2 { 3 } else { 1 << index };
+            assert_eq!(private(&receipt), [b'F', b'V', b'A', seen, 1, 0, 0, 0]);
+            a.receive(now + 3000, receipt.as_bytes()).unwrap();
+            quiet(&mut a, now + 29_999);
+        }
+        assert_eq!(b.take_received_note(), Some(note));
+        assert!(b.take_received_note().is_none());
+        assert_eq!(a.take_note_result(), Some(NoteResult::Delivered));
+        quiet(&mut a, 90_000);
+    }
+}
+
+#[test]
+fn lost_voice_receipt_after_collection_does_not_deliver_twice() {
+    let mut a = online(1, Some(2), false);
+    let mut b = online(2, Some(1), false);
+    let note = voice_note(8000);
+    a.send_note(0, &note).unwrap();
+    let first = tx(&mut a, 0);
+    b.receive(2100, first.as_bytes()).unwrap();
+    assert_eq!(b.take_received_note().as_ref(), Some(&note));
+    let lost = tx(&mut b, 2100);
+    quiet(&mut a, 29_999);
+    let retry = tx(&mut a, 30_000);
+    b.receive(32_100, retry.as_bytes()).unwrap();
+    assert!(b.take_received_note().is_none());
+    let receipt = tx(&mut b, 32_100);
+    assert_eq!(private(&receipt), private(&lost));
+    a.receive(33_000, receipt.as_bytes()).unwrap();
+    assert_eq!(a.take_note_result(), Some(NoteResult::Delivered));
+    assert!(a.take_note_result().is_none());
+    quiet(&mut a, 60_000);
+    quiet(&mut b, 60_000);
+}
+
+fn inject(app: &mut App, now: u64, from: u32, to: u32, id: u32, payload: &[u8]) {
+    let frame = channel()
+        .encode(Header::new(from, to, id, 2), Message::Private(payload))
+        .unwrap();
+    app.receive(now, frame.as_bytes()).unwrap();
+}
+
+#[test]
+fn voice_ignores_bad_data_and_receipts_and_stops_after_one_retry() {
+    let mut a = online(1, Some(2), false);
+    let mut b = online(2, Some(1), false);
+    let note = voice_note(16_000);
+    a.send_note(0, &note).unwrap();
+    let first = private(&tx(&mut a, 0));
+    let mut bad = first.clone();
+    bad[10] ^= 1;
+    inject(&mut b, 100, 1, 2, 1, &bad);
+    inject(&mut b, 100, 1, 2, 2, &first[..7]);
+    inject(&mut b, 100, 1, BROADCAST, 3, &first);
+    inject(&mut b, 100, 3, 2, 4, &first);
+    quiet(&mut b, 100);
+
+    let mut receipt = *b"FVA\x03\x01\0\0\0";
+    inject(&mut a, 100, 2, 1, 1, &receipt); // Fragment one has not left yet.
+    let second = private(&tx(&mut a, 30_000));
+    inject(&mut a, 31_000, 3, 1, 2, &receipt);
+    inject(&mut a, 31_000, 2, BROADCAST, 3, &receipt);
+    inject(&mut a, 31_000, 2, 1, 4, &receipt[..7]);
+    receipt[3] = 7;
+    inject(&mut a, 31_000, 2, 1, 5, &receipt);
+    receipt[3] = 3;
+    receipt[4] = 2;
+    inject(&mut a, 31_000, 2, 1, 6, &receipt);
+    assert_eq!(private(&tx(&mut a, 60_000)), first);
+    assert_eq!(private(&tx(&mut a, 90_000)), second);
+    quiet(&mut a, 120_000);
+    assert_eq!(
+        a.take_note_result(),
+        Some(NoteResult::Incomplete { confirmed: 0 })
+    );
+    a.send_note(120_000, &note).unwrap();
+    quiet(&mut a, 300_000);
+    assert_eq!(
+        a.take_note_result(),
+        Some(NoteResult::Incomplete { confirmed: 0 })
+    );
+}
+
+#[test]
+fn voice_receiver_expires_without_extending_on_duplicates() {
+    let mut b = online(2, Some(1), false);
+    let note = voice_note(16_000);
+    let mut buf = [0; finch_voice::MAX_PACKET];
+    let first = note.packet(1, 0, &mut buf).unwrap();
+    inject(&mut b, 0, 1, 2, 2, first);
+    inject(&mut b, 179_999, 1, 2, 3, first);
+    quiet(&mut b, 180_000);
+    inject(
+        &mut b,
+        180_001,
+        1,
+        2,
+        4,
+        note.packet(1, 1, &mut buf).unwrap(),
+    );
+    quiet(&mut b, 180_001);
+    assert!(b.take_received_note().is_none());
+    for (id, index) in [(6, 1), (7, 0)] {
+        inject(
+            &mut b,
+            181_000,
+            1,
+            2,
+            id,
+            note.packet(5, index, &mut buf).unwrap(),
+        );
+    }
+    assert_eq!(private(&tx(&mut b, 181_000)), *b"FVA\x03\x05\0\0\0");
+    assert_eq!(b.take_received_note(), Some(note));
+    quiet(&mut b, 190_000);
+}
+
+#[test]
+fn voice_and_image_share_the_radio_and_keep_independent_receipts() {
+    let mut a = online(1, Some(2), false);
+    let mut b = online(2, Some(1), false);
+    let note = voice_note(16_000);
+    a.image(&[255; 576]);
+    keys(&mut a, 0, &[Tab, Tab, Enter]);
+    a.send_note(0, &note).unwrap();
+    for (time, magic) in [
+        (0, b"FV1"),
+        (21_000, b"FF1"),
+        (42_000, b"FV1"),
+        (63_000, b"FF1"),
+        (93_000, b"FF1"),
+        (123_000, b"FF1"),
+    ] {
+        let frame = tx(&mut a, time);
+        assert_eq!(&private(&frame)[..3], magic);
+        b.receive(time + 2100, frame.as_bytes()).unwrap();
+        if let Some(Output::Transmit(receipt)) = b.poll(time + 2100).unwrap() {
+            a.receive(time + 3000, receipt.as_bytes()).unwrap();
+        }
+        if time == 0 {
+            quiet(&mut a, 10 * airtime_ms(&frame) - 1);
+        }
+    }
+    assert!(matches!(a.poll(153_000), Ok(Some(Output::ImageDelivered))));
+    assert_eq!(a.take_note_result(), Some(NoteResult::Delivered));
+    assert_eq!(b.take_received_note(), Some(note));
+}
+
+#[test]
+fn voice_requires_a_peer_and_disconnect_discards_both_slots() {
+    let note = voice_note(8000);
+    assert_eq!(offline().send_note(0, &note), Err(Error::Offline));
+    assert_eq!(
+        online(1, None, false).send_note(0, &note),
+        Err(Error::InvalidPeer)
+    );
+    let mut a = online(1, Some(2), false);
+    let mut b = online(2, Some(1), false);
+    a.send_note(0, &note).unwrap();
+    b.send_note(0, &note).unwrap();
+    b.receive(2100, tx(&mut a, 0).as_bytes()).unwrap();
+    b.radio_off(true);
+    b.connect(
+        Region::Eu868,
+        2,
+        channel(),
+        PacketIds::reserved(100, 1).unwrap(),
+        Some(1),
+        false,
+    )
+    .unwrap();
+    assert!(b.take_received_note().is_none());
+    quiet(&mut b, 30_000);
+    b.send_note(30_000, &note).unwrap();
+    assert!(matches!(
+        b.poll(30_000),
+        Err(Error::Mesh(finch_mesh::Error::IdsExhausted))
+    ));
 }
