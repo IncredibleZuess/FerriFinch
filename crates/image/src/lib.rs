@@ -4,6 +4,10 @@
 //! FF1 private unicast images. The mesh must verify the channel, destination,
 //! port and sender identity before handing a payload to this crate.
 
+mod sender;
+pub use sender::{Sender, Step};
+
+pub type Receipt = [u8; 8];
 pub const WIDTH: usize = 96;
 pub const HEIGHT: usize = 48;
 /// White is one. Rows run left to right, least significant bit first.
@@ -54,6 +58,8 @@ pub struct Update {
     /// Bit n records receipt of pass n.
     pub seen: u8,
     pub changed: bool,
+    /// Reply even on duplicates if the previous receipt may have been lost.
+    pub reply: Option<Receipt>,
 }
 
 struct Transfer {
@@ -142,10 +148,18 @@ impl Receiver {
             apply(&mut self.image, &packet[8..], pass, current.seen);
             current.seen |= 1 << pass;
         }
+        let reply = (pass == 3 || current.seen == COMPLETE).then(|| {
+            let mut receipt = [0; 8];
+            receipt[..3].copy_from_slice(b"FFA");
+            receipt[3] = current.seen;
+            receipt[4..].copy_from_slice(&id.to_le_bytes());
+            receipt
+        });
         Some(Update {
             id,
             seen: current.seen,
             changed,
+            reply,
         })
     }
 }
