@@ -83,3 +83,52 @@ fn decode_node_position_with_other_meshtastic_fields() {
     assert_eq!(Point::decode(&[0xff; 100]), None);
     assert_eq!(Point::decode(b"\x0d\0\0\0\x7f\x15\0\0\0\0"), None);
 }
+
+fn rmc(time: &str, date: &str, mode: &str) -> Vec<u8> {
+    let body = format!("GNRMC,{time},A,0000.0,N,00000.0,E,,,{date},,,{mode}");
+    let xor = body.bytes().fold(0, |a, b| a ^ b);
+    format!("${body}*{xor:02X}\r\n").into_bytes()
+}
+
+#[test]
+fn only_checked_active_rmc_advances_utc() {
+    let mut gps = Gnss::default();
+    assert_eq!(gps.fresh_utc(0), None);
+    gps.ingest(RMC, 1);
+    assert_eq!(gps.fresh_utc(1), Some(764426119));
+    let leap = rmc("235959.999", "290224", "A");
+    for chunk in leap.chunks(2) {
+        gps.ingest(chunk, 2);
+    }
+    assert_eq!(gps.fresh_utc(1), None);
+    assert_eq!(gps.fresh_utc(2), Some(1709251199));
+    let mut corrupt = leap.clone();
+    corrupt[7] = b'0';
+    gps.ingest(&corrupt, 4);
+    gps.ingest(&leap, 6);
+    gps.ingest(GGA, 10);
+    assert_eq!(gps.fresh_utc(12), Some(1709251209));
+    assert_eq!(gps.fresh_utc(13), None);
+    assert!(gps.fresh_fix(13).is_some());
+    for invalid in [
+        rmc("240000", "010125", "A"),
+        rmc("126000", "010125", "A"),
+        rmc("235960", "010125", "A"),
+        rmc("123456.", "010125", "A"),
+        rmc("123456.0x", "010125", "A"),
+        rmc("1", "010125", "A"),
+        rmc("123456", "290223", "A"),
+        rmc("123456", "310424", "A"),
+        rmc("123456", "000024", "A"),
+        rmc("123456", "011324", "A"),
+        rmc("123456", "010125", "S"),
+        rmc("123456", "010125", "E"),
+        b"$GNRMC,123521,V,,,,,,,230394,,,N*44\r\n".to_vec(),
+        b"$GNGGA,123520,,,,,0,00,99.9,,,,,,*68\n".to_vec(),
+    ] {
+        gps.ingest(RMC, 20);
+        assert!(gps.fresh_utc(20).is_some());
+        gps.ingest(&invalid, 21);
+        assert_eq!(gps.fresh_utc(21), None);
+    }
+}
