@@ -1,0 +1,31 @@
+[package]
+name = "finch-cap"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+embassy-time = "=0.5.1"
+embedded-storage = "0.3.1"
+heapless = "0.9"
+finch-mesh = { path = "../mesh" }
+finch-provision = { path = "../provision" }
+finch-radio = { path = "../radio" }
+finch-runtime = { path = "../runtime" }
+finch-ui = { path = "../ui" }
+
+[target.'cfg(target_arch = "xtensa")'.dependencies]
+embassy-executor = "0.10"
+esp-hal = { version = "=1.2.2", features = ["esp32s3", "unstable"] }
+finch-geo = { path = "../geo" }
+
+[target.'cfg(not(target_arch = "xtensa"))'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
+md-5 = "0.10.6"
+
+[[example]]
+name = "board"
+crate-type = ["lib"]
