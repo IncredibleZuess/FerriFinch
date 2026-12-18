@@ -21,3 +21,13 @@ The target build produces a library. Board operation still needs hardware verifi
    Sharing starts off. The library never sends on its own.
 5. Decode incoming Meshtastic Position payloads with `Point::decode(bytes)`.
    Store the resulting point and local receipt time with the node.
+
+## Draw an offline frame
+
+Rebuild `Map::new(&gnss, now_s, radius_m)` each frame. Choose a radius of
+1 to 200,000 metres. Clear the frame when the observer has no fresh fix.
+Mark `Map::CENTER` with a cross and draw a circle of `Map::RADIUS_PX`.
+Label north at the top and show `map.radius_m()` and `map.observer()` locally.
+For each stored node, draw `map.node(point, received_s)` at the returned
+`(x, y)`. Skip `None`. Node positions expire 15 minutes after receipt.
+The map uses a spherical Earth and needs no network or tiles.

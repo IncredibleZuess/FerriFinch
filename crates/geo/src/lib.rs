@@ -10,3 +10,6 @@ pub use position::{POSITION_APP, Point};
 
 /// Times in the local fix and map APIs are monotonic seconds since boot.
 pub const FIX_TTL_S: u64 = 10;
+
+mod map;
+pub use map::{Map, NODE_TTL_S, Plot};
