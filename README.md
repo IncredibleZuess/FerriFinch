@@ -2,9 +2,11 @@
 
 # FerriFinch
 
-FerriFinch adds a progressive monochrome image viewer to Meshtastic on the M5Stack Cardputer-Adv with the Cap LoRa-1262. A Python sender uses a second Meshtastic node. A Rust decoder draws a coarse preview after the first packet and fills in the remaining pixels over three more packets.
+FerriFinch is a project to build standalone Rust LoRa firmware for the M5Stack Cardputer-Adv and Cap LoRa-1262. The [roadmap](ROADMAP.md) covers the native interface, mesh networking and compatibility with Meshtastic radios and phone apps.
 
-## Download for M5Launcher 3.1.0
+**The available alpha is a hybrid prototype.** It adds a progressive monochrome image viewer to Meshtastic’s C++ firmware. A Python sender uses a second Meshtastic node. A Rust decoder draws a coarse preview after the first packet and fills in the remaining pixels over three more packets.
+
+## Download the hybrid alpha for M5Launcher 3.1.0
 
 **[Download the v0.1.0-alpha.1 SD installer](https://github.com/IncredibleZuess/FerriFinch/releases/download/v0.1.0-alpha.1/FerriFinch-v0.1.0-alpha.1-Cardputer-Adv-M5Launcher-3.1.bin)** · [Release notes and checksums](https://github.com/IncredibleZuess/FerriFinch/releases/tag/v0.1.0-alpha.1)
 
