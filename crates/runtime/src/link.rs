@@ -1,4 +1,4 @@
-use crate::{Error, Output, location::Location};
+use crate::{Error, Output, location::Location, notes::Notes};
 use core::num::NonZeroU32;
 use finch_geo::Point;
 use finch_image::{Bitmap, OwnedSender, Peer, Receiver, Step};
@@ -8,7 +8,7 @@ use finch_mesh::{
 use finch_ui::{Event, TEXT_LIMIT, Ui};
 use heapless::{Deque, String, format};
 
-const RETRY_MS: u32 = 30_000;
+pub(super) const RETRY_MS: u32 = 30_000;
 
 /// LongFast SF11, 250 kHz, CR 4/5, explicit header, CRC, LDRO off.
 /// Symbols last 8192 us. Include 16 + 4.25 preamble and 8 fixed payload symbols.
@@ -26,8 +26,13 @@ pub struct Reception {
     pub dropped_response: bool,
 }
 
-struct Images {
+struct Media {
     node: u32,
+    images: Images,
+    notes: Notes,
+}
+
+struct Images {
     peer: Peer,
     rx: Receiver,
     tx: Option<OwnedSender>,
@@ -41,7 +46,7 @@ pub(super) struct Link {
     pub destination: u32,
     texts: Deque<(u32, String<TEXT_LIMIT>), 3>,
     responses: Deque<(u64, Frame), 2>,
-    images: Option<Images>,
+    media: Option<Media>,
 }
 
 impl Link {
@@ -60,16 +65,19 @@ impl Link {
             history_ms: 180_000,
         };
         let router = Router::new(local, channel, policy)?;
-        let images = if let Some(node) = image_peer {
+        let media = if let Some(node) = image_peer {
             let peer = Peer::new(node)
                 .filter(|_| node != local)
                 .ok_or(Error::InvalidPeer)?;
-            Some(Images {
+            Some(Media {
                 node,
-                peer,
-                rx: Receiver::new(peer, 600_000),
-                tx: None,
-                reply: None,
+                notes: Notes::default(),
+                images: Images {
+                    peer,
+                    rx: Receiver::new(peer, 600_000),
+                    tx: None,
+                    reply: None,
+                },
             })
         } else {
             None
@@ -81,7 +89,7 @@ impl Link {
             destination: BROADCAST,
             texts: Deque::new(),
             responses: Deque::new(),
-            images,
+            media,
         })
     }
 
@@ -102,7 +110,7 @@ impl Link {
     }
 
     pub fn start_image(&mut self, pixels: &Bitmap) -> Result<(), Error> {
-        let images = self.images.as_mut().ok_or(Error::InvalidPeer)?;
+        let images = &mut self.media.as_mut().ok_or(Error::InvalidPeer)?.images;
         if images.tx.is_some() {
             return Err(Error::Busy);
         }
@@ -115,9 +123,19 @@ impl Link {
         Ok(())
     }
 
+    pub fn start_note(&mut self, now: u64, note: &finch_voice::Note) -> Result<(), Error> {
+        let media = self.media.as_mut().ok_or(Error::InvalidPeer)?;
+        media.notes.start(now, &mut self.ids, note)
+    }
+
+    pub fn notes(&mut self) -> Option<&mut Notes> {
+        Some(&mut self.media.as_mut()?.notes)
+    }
+
     pub fn expire(&mut self, now: u64) {
-        if let Some(images) = &mut self.images {
-            images.rx.expire(now);
+        if let Some(media) = &mut self.media {
+            media.images.rx.expire(now);
+            media.notes.expire(now);
         }
         while self
             .responses
@@ -165,10 +183,14 @@ impl Link {
                 }
             }
             Message::Private(bytes) if packet.header.to == self.local => {
-                if let Some(images) = &mut self.images
-                    && from == images.node
+                if let Some(media) = &mut self.media
+                    && from == media.node
                 {
-                    images.receive(ui, now, bytes);
+                    if bytes.starts_with(b"FV") {
+                        media.notes.receive(from, now, bytes);
+                    } else {
+                        media.images.receive(from, ui, now, bytes);
+                    }
                 }
             }
             _ => {}
@@ -185,13 +207,17 @@ impl Link {
         if let Some((_, frame)) = self.responses.pop_front() {
             return Ok(Some(Output::Transmit(frame)));
         }
-        if let Some(images) = &mut self.images
-            && let Some(receipt) = images.reply.take()
+        if let Some(media) = &mut self.media
+            && let Some(receipt) = media
+                .images
+                .reply
+                .take()
+                .or_else(|| media.notes.take_reply())
         {
             let frame = self.router.send(
                 now,
                 &mut self.ids,
-                images.node,
+                media.node,
                 Message::Private(&receipt),
                 false,
             )?;
@@ -219,15 +245,27 @@ impl Link {
                 Err(error) => return Err(error.into()),
             }
         }
-        if let Some(images) = &mut self.images
-            && let Some(tx) = &mut images.tx
+        if let Some(media) = &mut self.media
+            && let Some(packet) = media.notes.poll(now, &mut [0; finch_voice::MAX_PACKET])
+        {
+            let frame = self.router.send(
+                now,
+                &mut self.ids,
+                media.node,
+                Message::Private(packet),
+                false,
+            )?;
+            return Ok(Some(Output::Transmit(frame)));
+        }
+        if let Some(media) = &mut self.media
+            && let Some(tx) = &mut media.images.tx
         {
             match tx.poll(now) {
                 Step::Send(packet) => {
                     let frame = self.router.send(
                         now,
                         &mut self.ids,
-                        images.node,
+                        media.node,
                         Message::Private(&packet),
                         false,
                     )?;
@@ -235,11 +273,11 @@ impl Link {
                 }
                 Step::WaitUntil(_) => {}
                 Step::Delivered => {
-                    images.tx = None;
+                    media.images.tx = None;
                     return Ok(Some(Output::ImageDelivered));
                 }
                 Step::Incomplete { confirmed } => {
-                    images.tx = None;
+                    media.images.tx = None;
                     return Ok(Some(Output::ImageIncomplete { confirmed }));
                 }
             }
@@ -259,13 +297,13 @@ impl Link {
 }
 
 impl Images {
-    fn receive(&mut self, ui: &mut Ui, now: u64, bytes: &[u8]) {
+    fn receive(&mut self, from: u32, ui: &mut Ui, now: u64, bytes: &[u8]) {
         if let Some(tx) = &mut self.tx
-            && tx.receipt(self.node, bytes)
+            && tx.receipt(from, bytes)
         {
             return;
         }
-        let Some(update) = self.rx.receive(self.node, now, bytes) else {
+        let Some(update) = self.rx.receive(from, now, bytes) else {
             return;
         };
         if update.changed

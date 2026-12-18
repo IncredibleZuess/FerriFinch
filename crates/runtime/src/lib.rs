@@ -4,6 +4,7 @@
 
 mod link;
 mod location;
+mod notes;
 
 use finch_image::Bitmap;
 use finch_mesh::{BROADCAST, Channel, Frame, PacketIds};
@@ -14,6 +15,7 @@ use link::Link;
 use location::Location;
 
 pub use link::{Reception, airtime_ms};
+pub use notes::NoteResult;
 
 const REGIONS: &[&str] = &["EU_868", "US"];
 
@@ -107,7 +109,7 @@ impl App {
     }
 
     /// Call after hardware init and durable reservation of ids.high_water().
-    /// A peer enables FF1 unicast in both directions on this trusted channel.
+    /// A peer enables FF1 and FV1 unicast in both directions on this trusted channel.
     pub fn connect(
         &mut self,
         region: Region,
@@ -247,6 +249,24 @@ impl App {
 
     pub fn phone_text(&mut self, to: u32, text: &str) -> Result<(), Error> {
         self.link.as_mut().ok_or(Error::Offline)?.enqueue(to, text)
+    }
+
+    /// Snapshot a note for the configured peer only on explicit user request.
+    pub fn send_note(&mut self, now_ms: u64, note: &finch_voice::Note) -> Result<(), Error> {
+        self.link
+            .as_mut()
+            .ok_or(Error::Offline)?
+            .start_note(now_ms, note)
+    }
+
+    /// Collect the last send outcome before starting another note.
+    pub fn take_note_result(&mut self) -> Option<NoteResult> {
+        self.link.as_mut()?.notes()?.result.take()
+    }
+
+    /// Collect a complete note once. Playback requires a separate user action.
+    pub fn take_received_note(&mut self) -> Option<finch_voice::Note> {
+        self.link.as_mut()?.notes()?.rx.take()
     }
 
     pub fn receive(&mut self, now_ms: u64, raw: &[u8]) -> Result<Reception, Error> {
