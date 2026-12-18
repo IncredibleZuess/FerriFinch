@@ -10,13 +10,25 @@ pub struct Identity {
     pub address: [u8; 6],
 }
 
+// Meshtastic NodeDB reserves 0 through 9 and the broadcast address.
+// Try another digest word instead of mapping all reserved IDs to one node.
+fn node_id(hash: &[u8; 32]) -> u32 {
+    // Bytes 4..10 belong to the BLE address.
+    let (words, _) = hash.as_chunks::<4>();
+    core::iter::once(&words[0])
+        .chain(&words[3..])
+        .map(|word| u32::from_le_bytes(*word))
+        .find(|id| (10..u32::MAX).contains(id))
+        .unwrap_or(10)
+}
+
 impl Identity {
     pub fn from_mac(mac: &[u8]) -> Self {
         let hash = Sha256::new()
             .chain_update(b"FerriFinch v1")
             .chain_update(mac)
             .finalize();
-        let node = u32::from_le_bytes(hash[..4].try_into().unwrap()).clamp(4, u32::MAX - 1);
+        let node = node_id(hash.as_ref());
         let mut address: [u8; 6] = hash[4..10].try_into().unwrap();
         address[5] |= 0xc0;
         if address == [255; 6] || address == [0, 0, 0, 0, 0, 0xc0] {
@@ -111,6 +123,22 @@ mod tests {
     use finch_phone::{Action, Incoming, Payload};
 
     #[test]
+    fn identity_skips_reserved_and_broadcast_ids() {
+        let mut digest = [0; 32];
+        digest[4..8].copy_from_slice(&4321u32.to_le_bytes());
+        digest[12..16].copy_from_slice(&1234u32.to_le_bytes());
+        for candidate in (0u32..10).chain([u32::MAX]) {
+            digest[..4].copy_from_slice(&candidate.to_le_bytes());
+            assert_eq!(node_id(&digest), 1234);
+        }
+        for candidate in [10u32, u32::MAX - 1] {
+            digest[..4].copy_from_slice(&candidate.to_le_bytes());
+            assert_eq!(node_id(&digest), candidate);
+        }
+        assert_eq!(node_id(&[0; 32]), 10);
+    }
+
+    #[test]
     fn stable_device_identity_and_receive_only_profile() {
         let mac = [0; 6];
         let id = Identity::from_mac(&mac);
@@ -120,7 +148,7 @@ mod tests {
         assert_ne!(id.node, other.node);
         assert_ne!(id.address, other.address);
         assert_eq!(id.address[5] >> 6, 3);
-        assert!((4..u32::MAX).contains(&id.node));
+        assert!((10..u32::MAX).contains(&id.node));
         let profile = id.profile("test");
         assert_eq!(profile.local.num, id.node);
         assert!(profile.local.position.is_none());
