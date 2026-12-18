@@ -11,11 +11,19 @@ pub static RADIO: Inbox<u32, 8> = Inbox::new();
 pub static UI: Inbox<UiEvent, 4> = Inbox::new();
 pub static STORAGE: Inbox<u32, 4> = Inbox::new();
 pub static GNSS: Inbox<u32, 2> = Inbox::new();
-pub static BLE: Inbox<u32, 8> = Inbox::new();
+pub static BLE: Inbox<finch_phone::Incoming, 4> = Inbox::new();
+pub static COMMANDS: Inbox<finch_phone::Packet, 4> = Inbox::new();
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep incoming text inline in four fixed slots"
+)]
 pub enum UiEvent {
-    Heartbeat(bool),
+    Refresh,
+    SendResult { accepted: bool },
+    Radio(finch_ui::Radio),
+    Incoming { from: u32, text: finch_phone::Text },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,13 +35,13 @@ pub struct Stats {
     pub sampled_stack_peak: usize,
 }
 
-pub struct Inbox<T: Copy, const N: usize> {
+pub struct Inbox<T, const N: usize> {
     queue: Channel<CriticalSectionRawMutex, T, N>,
     stats: CriticalSectionMutex<Cell<Stats>>,
 }
 
-impl<T: Copy, const N: usize> Inbox<T, N> {
-    const fn new() -> Self {
+impl<T, const N: usize> Inbox<T, N> {
+    pub(crate) const fn new() -> Self {
         Self {
             queue: Channel::new(),
             stats: CriticalSectionMutex::new(Cell::new(Stats {
@@ -58,6 +66,21 @@ impl<T: Copy, const N: usize> Inbox<T, N> {
             cell.set(stats);
             result.map_err(|TrySendError::Full(item)| item)
         })
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.queue.is_full()
+    }
+
+    pub(crate) fn peek(&self) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.queue.try_peek().ok()
+    }
+
+    pub fn try_receive(&self) -> Option<T> {
+        self.queue.try_receive().ok()
     }
 
     /// Yield once even with a full inbox. Dropping a waiting future consumes nothing.
@@ -123,18 +146,16 @@ mod tests {
     fn bursts_are_isolated_between_owners() {
         for n in 0..10 {
             assert_eq!(RADIO.try_send(n).is_ok(), n < 8);
-            assert_eq!(BLE.try_send(n).is_ok(), n < 8);
             assert_eq!(STORAGE.try_send(n).is_ok(), n < 4);
             assert_eq!(GNSS.try_send(n).is_ok(), n < 2);
-            assert_eq!(UI.try_send(UiEvent::Heartbeat(n % 2 == 0)).is_ok(), n < 4);
+            assert_eq!(UI.try_send(UiEvent::Refresh).is_ok(), n < 4);
         }
         assert_eq!(GNSS.stats().rejected, 8);
         assert_eq!(GNSS.cancel_pending(), 2);
         GNSS.try_send(10).unwrap();
         assert_eq!(block_on(GNSS.receive()), 10);
-        assert_eq!(block_on(UI.receive()), UiEvent::Heartbeat(true));
+        assert_eq!(block_on(UI.receive()), UiEvent::Refresh);
         assert_eq!(block_on(STORAGE.receive()), 0);
-        assert_eq!(block_on(BLE.receive()), 0);
         assert_eq!(block_on(RADIO.receive()), 0);
     }
 

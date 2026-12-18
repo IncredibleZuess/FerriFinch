@@ -14,17 +14,15 @@ fi
 
 # Keep the ESP app descriptor independent of wall time.
 export SOURCE_DATE_EPOCH=0
-digest=$({
-    sha256sum boot.x Cargo.toml Cargo.lock .cargo/config.toml scripts/build.sh
-    find src -name '*.rs' -print0 | sort -z | xargs -0 sha256sum
-} | sha256sum)
-export FINCH_BUILD_ID=${digest:0:12}
+FINCH_BUILD_ID=$(cargo +esp metadata --format-version 1 --locked --filter-platform "$target" |
+    python3 scripts/build_id.py)
+export FINCH_BUILD_ID
 echo "FerriFinch build $FINCH_BUILD_ID"
-cargo +esp rustc --bin finch-boot --locked --release --target "$target" -Zbuild-std=core \
+cargo +esp rustc --bin finch-boot --locked --release --target "$target" -Zbuild-std=core,alloc \
     -Ztrim-paths --config 'profile.release.trim-paths="all"' \
     -- -C link-arg=-Wl,-Map=target/finch-boot.map
 
-xtensa-esp-elf-readelf -h "$elf"
+xtensa-esp-elf-readelf -hlW "$elf"
 xtensa-esp-elf-size -A "$elf"
 xtensa-esp-elf-nm -SC "$elf" > "$elf.symbols"
 grep -w esp_app_desc "$elf.symbols"
@@ -33,4 +31,5 @@ esptool=(uv run --no-project --with esptool==5.1.0 python -m esptool --chip esp3
 "${esptool[@]}" elf2image --flash-size 8MB --flash-mode dio --flash-freq 40m \
     -o "$elf.app.bin" "$elf"
 "${esptool[@]}" image-info "$elf.app.bin"
+grep -aFq "$FINCH_BUILD_ID" "$elf.app.bin"
 sha256sum "$elf.app.bin"
