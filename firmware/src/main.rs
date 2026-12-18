@@ -1,26 +1,30 @@
 #![no_std]
 #![no_main]
 
-use cardputer_adv::{Backlight, Battery, Frame, FrameDisplay, Keyboard};
+mod audio;
+
+use cardputer_adv::{Backlight, Battery, Frame, FrameDisplay, Percent};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Instant, Timer};
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_10X20},
-    pixelcolor::Rgb565,
-    prelude::*,
-    text::Text,
+use esp_hal::{
+    clock::CpuClock,
+    efuse,
+    peripherals::{BT, GPIO11},
+    system::Stack,
+    timer::timg::TimerGroup,
 };
-use esp_hal::{clock::CpuClock, efuse, peripherals::BT, timer::timg::TimerGroup};
 use esp_println::println;
+use esp_rtos::embassy::Executor;
 use finch_boot::{
-    panel::{self, DRAFTS},
+    panel::{self, Panel, Request},
     phone::{Bridge, Identity, LINK, Link},
-    runtime::{BLE, COMMANDS, GNSS, Inbox, RADIO, STORAGE, UI, UiEvent},
+    runtime::{BLE, COMMANDS, GNSS, Inbox, RADIO, STORAGE, UI},
 };
 use finch_phone::{Session, ble};
-use finch_ui::{Connection, Status, Ui, board};
-use static_cell::ConstStaticCell;
+use finch_runtime::{App, Output};
+use finch_ui::{Connection, board};
+use static_cell::{ConstStaticCell, StaticCell};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -44,12 +48,23 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0, p.FROM_CPU_INTR0);
     println!("FerriFinch boot {}", BUILD);
 
-    let board = cardputer_adv::board!(p).await.expect("Cardputer-Adv");
+    let board = cardputer_adv::board_pins!(p);
     let (display, light) = cardputer_adv::frame_display(board.display, p.DMA_CH1).expect("LCD");
     let identity = Identity::from_mac(efuse::base_mac_address().as_bytes());
     spawner.spawn(heartbeat().unwrap());
     spawner.spawn(phone(p.BT, identity).unwrap());
-    screen(board.keyboard, board.battery, display, light).await
+    // Keep synchronous speech coding off the BLE executor. The keyboard
+    // shares the codec's core-local async I2C bus.
+    static STACK: ConstStaticCell<Stack<24576>> = ConstStaticCell::new(Stack::new());
+    static EXECUTOR: StaticCell<Executor> = StaticCell::new();
+    esp_rtos::start_second_core(p.CPU_CTRL, p.FROM_CPU_INTR1, STACK.take(), move || {
+        EXECUTOR.init(Executor::new()).run(|spawner| {
+            let bus = cardputer_adv::i2c(board.keyboard.i2c).expect("I2C");
+            spawner.spawn(keyboard(bus, board.keyboard.interrupt).unwrap());
+            spawner.spawn(audio::run(board.audio, bus).unwrap());
+        })
+    });
+    screen(cardputer_adv::battery(board.battery), display, light).await
 }
 
 #[embassy_executor::task]
@@ -63,56 +78,107 @@ async fn phone(bt: BT<'static>, identity: Identity) {
     println!("BLE unavailable");
 }
 
-async fn screen(
-    mut keyboard: Keyboard,
-    mut battery: Battery,
-    mut display: FrameDisplay,
-    mut light: Backlight,
-) -> ! {
-    let frame = FRAME.take();
-    let mut ui = Ui::new(&[]);
-    let mut status = Status::default();
-    let mut link = Link::Unavailable;
-    prompt(frame, "FerriFinch", BUILD);
-    display.flush(frame).await.unwrap();
-    Timer::after_millis(800).await;
+#[embassy_executor::task]
+async fn keyboard(bus: &'static cardputer_adv::I2cBus, interrupt: GPIO11<'static>) {
+    let mut keyboard = cardputer_adv::keyboard_on(bus, interrupt)
+        .await
+        .expect("keyboard");
     loop {
-        status.battery_percent = Some(battery.percent().get());
-        status.phone = match link {
-            Link::Unavailable => Connection::Unavailable,
-            Link::Live => Connection::Connected,
-            _ => Connection::Disconnected,
-        };
-        panel::update(&mut ui, &mut status, UiEvent::Refresh);
-        if let Link::Pairing(value) = link {
-            prompt(frame, "BLE pairing", &panel::digits(value));
-            display.flush(frame).await.unwrap();
-        } else {
-            board::present(&ui, frame, &mut display, &mut light)
-                .await
-                .unwrap();
-        }
-        match select3(LINK.wait(), board::keys(&mut keyboard), UI.receive()).await {
-            Either3::First(state) => link = state,
-            Either3::Second(Ok(keys)) => {
-                if !matches!(link, Link::Pairing(_)) {
-                    for input in keys {
-                        panel::key(&mut ui, input);
-                    }
+        match board::keys(&mut keyboard).await {
+            Ok(keys) => {
+                for key in keys {
+                    let _ = UI.try_send(key);
                 }
             }
-            Either3::Second(Err(_)) => Timer::after_millis(100).await,
-            Either3::Third(event) => panel::update(&mut ui, &mut status, event),
+            Err(_) => Timer::after_millis(100).await,
         }
     }
 }
 
-fn prompt(frame: &mut Frame, title: &str, detail: &str) {
-    frame.clear(Rgb565::BLACK).unwrap();
-    let style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
-    for (line, y) in [(title, 56), (detail, 86)] {
-        Text::new(line, Point::new(120 - line.len() as i32 * 5, y), style)
-            .draw(frame)
+// Keep the App constructor's stack frame out of BLE task initialization.
+#[inline(never)]
+fn init_app() -> &'static mut App {
+    static APP: StaticCell<App> = StaticCell::new();
+    APP.init_with(App::default)
+}
+
+async fn screen(mut battery: Battery, mut display: FrameDisplay, mut light: Backlight) -> ! {
+    let frame = FRAME.take();
+    let app = init_app();
+    let mut panel = Panel::default();
+    let mut link = Link::Unavailable;
+    panel::prompt(frame, "FerriFinch", BUILD).unwrap();
+    display.flush(frame).await.unwrap();
+    Timer::after_millis(800).await;
+    let mut refresh = 0;
+    loop {
+        let mut dirty = false;
+        let key = match select3(LINK.wait(), UI.receive(), Timer::after_millis(25)).await {
+            Either3::First(state) => {
+                if matches!(state, Link::Pairing(_)) {
+                    audio::submit(Request::Stop);
+                }
+                if matches!(link, Link::Pairing(_)) || matches!(state, Link::Pairing(_)) {
+                    UI.cancel_pending();
+                }
+                link = state;
+                dirty = true;
+                None
+            }
+            Either3::Second(key) => Some(key),
+            Either3::Third(()) => None,
+        };
+        let now = Instant::now().as_millis();
+        if let Some(key) = key
+            && !matches!(link, Link::Pairing(_))
+        {
+            if let Some(save) = panel.key(app, now, key, audio::submit) {
+                // Replace with the durable storage result before taking the next key.
+                app.persisted(save, false);
+                panel.notice = Some("Not saved   Storage unavailable");
+            }
+            dirty = true;
+        }
+        dirty |= audio::update(&mut panel, app);
+        if matches!(link, Link::Live)
+            && let Some(packet) = COMMANDS.try_receive()
+        {
+            COMMANDS.sample_stack();
+            if finch_boot::phone::outgoing(app, &packet).is_err() {
+                panel.notice = Some("Phone request rejected");
+                dirty = true;
+            }
+        }
+        // Feed app.gnss(now, bytes) and app.receive(now, raw) before polling.
+        let notice = match app.poll(now) {
+            Ok(None) => None,
+            Ok(Some(Output::Transmit(_))) | Err(_) => {
+                // Dispatch immediately once the cap is attached. Never retain a frame.
+                app.radio_off(true);
+                Some("Radio unavailable")
+            }
+            Ok(Some(Output::TimedOut(_))) => Some("No acknowledgement"),
+            Ok(Some(Output::ImageDelivered)) => Some("Image acknowledged"),
+            Ok(Some(Output::ImageIncomplete { .. })) => Some("Image incomplete"),
+        };
+        if notice.is_some() {
+            panel.notice = notice;
+            dirty = true;
+        }
+        if !dirty && now < refresh {
+            continue;
+        }
+        refresh = now + 1000;
+        let connection = match link {
+            Link::Unavailable => Connection::Unavailable,
+            Link::Live => Connection::Connected,
+            _ => Connection::Disconnected,
+        };
+        app.status(Some(battery.percent().get()), connection);
+        panel.draw(app, link, frame).unwrap();
+        display.flush(frame).await.unwrap();
+        light
+            .set_brightness(Percent::new(app.ui().settings().brightness))
             .unwrap();
     }
 }
@@ -127,10 +193,8 @@ async fn heartbeat() {
             || report("gnss", &GNSS),
             || report("ble", &BLE),
             || report("commands", &COMMANDS),
-            || report("drafts", &DRAFTS),
         ] {
             Timer::after_secs(1).await;
-            let _ = UI.try_send(UiEvent::Refresh);
             let heap = esp_alloc::HEAP.stats();
             println!(
                 "heartbeat {} uptime_ms={} heap_used={} heap_peak={}",

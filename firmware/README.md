@@ -50,42 +50,56 @@ The map includes Espressif controller and PHY objects from
 esptool 5.1.0 converts the ELF. No Meshtastic checkout, Arduino, PlatformIO
 or ESP-IDF SDK build is involved.
 
-Boot starts TIMG0 timer 0 and FROM_CPU_INTR0. The screen owns SPI2,
-DMA channel 1, the backlight, keyboard and battery. Pairing replaces
-the screen with six digits. A separate signal clears the prompt even
-when the UI queue is full. BLE shows ON after authenticated config sync.
+CPU0 runs the display, [App](../crates/runtime/README.md), battery, heartbeat
+and BLE tasks. The display uses SPI2 and DMA channel 1. CPU1 runs keyboard
+and [audio](../crates/voice/README.md) tasks on the same async I2C bus.
+Speech coding runs synchronously on CPU1. Audio owns I2S0 and DMA channel 0.
+The scheduler uses TIMG0 timer 0 and software interrupts 0 and 1.
+
 The device derives the node number and static random BLE address from
 separate parts of a SHA-256 digest of the eFuse MAC. These are stable,
 public identifiers. Truncation can cause collisions. Serial diagnostics
 omit identifiers, packet contents, panic details and passkeys.
 
-The [phone API](../crates/phone/README.md) reports TX disabled.
-The radio shows N/A. Brightness changes last until reboot. This build
-does not initialize the cap, persist settings or send mesh packets.
-The manifest includes all nine components. The linker can discard unused code.
+## Try the local controls
+
+- Type a message and press **Enter**. **RF LOOP** echoes it locally.
+  **Esc** cancels a draft. **Tab** cycles through setup, image, map and audio.
+- The [phone API](../crates/phone/README.md) reports TX disabled. Enter
+  the six digits shown on the device into the phone. The pairing signal
+  bypasses the keyboard queue, requests audio stop and hides the draft.
+  **BLE ON** indicates authenticated config sync.
+- Setup reserves **C** and **P** for the cap and peer controls. A save
+  reports storage unavailable. Applying a region change stops loopback
+  until reboot. The build has no cap, GNSS or persistent settings driver.
+- On Audio, **R** records one second with Pipit LPC10 half-rate.
+  **P** plays the last complete clip. **V** is reserved for sending.
+  Initial settings are 18 dB microphone gain and 80% speaker volume.
+- Press **S** just before the Robot36 leader. The decoder streams up to
+  45 seconds of mono input. On success, press **Esc**, then **Tab** twice
+  to view the thumbnail. No clip plays or transmits automatically.
+- **Enter** stops an operation. **Esc** and **Tab** also stop it on exit.
+  If microphone shutdown fails twice, the device disables audio and
+  warns that the microphone may remain on. Power off the device.
 
 ## Attach the remaining owners
 
-- In `main`, use `identity.node` before moving the identity to the BLE task.
-  Set the effective channel and radio snapshot in `Identity::profile`.
-  Leave location sharing disabled until consent and policy checks exist.
-- Keep DMA channel 0 and `board.audio` for audio. Use `board.bus` for the codec.
-  [Cap pins](../crates/radio/README.md) including SPI3 and GPIO12 remain free.
-  GNSS uses RX GPIO15 and TX GPIO13.
-- Supply supported regions to `Ui::new`. Handle settings and media actions in
-  `panel::key` and send effective state back to the UI. Post
-  `UiEvent::Radio` only when the driver state changes.
-- Read `panel::DRAFTS.receive().await` for local text. Return one
-  `UiEvent::SendResult { accepted }` through `runtime::UI`. Retry on a full
-  UI queue. Acceptance means the transport accepted the draft for sending.
-- Read `runtime::COMMANDS.receive().await` for a phone `Packet`.
-  Validate destination, region, channel, IDs and consent before acting.
-  The BLE task leaves commands in the session when the bridge fills.
-  Disconnect clears queued work. Recheck policy on work already dispatched.
-- For received traffic use `UI.try_send(UiEvent::Incoming { from, text })`
-  and `BLE.try_send(incoming)` with a validated `finch_phone::Incoming`.
-  The bridge retries a full session on the next poll. It discards traffic
-  accumulated before the first live poll of a new connection.
+1. Restore confirmed settings with `App::new` in `init_app`. In `screen`,
+   finish each save with `app.persisted(save, success)` before the next key.
+   Keep the failure result until the write is durable.
+2. Use `identity.node` before moving the identity to BLE. Update
+   `Identity::profile` with the effective radio configuration. Call
+   `app.connect` only after cap initialization and durable ID reservation.
+3. Before polling, feed `app.gnss(now, bytes)` and `app.receive(now, raw)`.
+   For a live phone, pass the same frame and accepted text to
+   `phone::incoming(raw, text)` and queue the result with `BLE.try_send`.
+   Handle receipts and dropped responses separately. The reverse path
+   accepts only primary-channel text without response requests. The runtime
+   assigns IDs, hops and ACK policy. Phone positions never enter the mesh.
+4. Dispatch `Output::Transmit(frame)` immediately in the poll match.
+   On failure, call `app.radio_off(true)`. Never queue the frame for later.
+5. Replace the reserved key arms in `Panel::key`. Use `panel.note.as_ref()`
+   for an explicit send. Keep incoming notes idle until playback is requested.
 
 ## Startup link layout
 
@@ -114,23 +128,43 @@ and retries in both directions.
 | Inbox | Consumer | Slots | Static bytes including counters |
 | --- | --- | ---: | ---: |
 | RADIO | SX1262 owner | 8 | 84 |
-| UI | LCD in main | 4 | 1044 |
+| UI | keyboard input to main | 16 | 116 |
 | STORAGE | storage owner | 4 | 68 |
 | GNSS | position parser | 2 | 60 |
 | BLE | phone transport | 4 | 1108 |
-| COMMANDS | mesh owner | 4 | 1076 |
-| DRAFTS | mesh owner | 1 | 256 |
+| COMMANDS | App in main | 4 | 1076 |
 
 RADIO, STORAGE and GNSS reserve notification IDs for future drivers.
-The LCD frame uses 66,156 static bytes. The main, BLE and heartbeat task
-pools use 4,672, 10,880 and 104 bytes respectively. Trouble reserves
-8,212 bytes for its default packet pool. The linker leaves 96,540 bytes
-for the shared CPU0 stack. Check sizes again after integration.
-The second symbol column is hexadecimal.
+The LCD frame uses 66,156 static bytes. The app cell uses 7,608 bytes.
+The audio control uses 1,008 bytes and holds one command through result
+collection. Stop bypasses that slot. The PCM cell uses 32,002 bytes for
+up to two seconds of playback. The two DMA buffers use 8,192 bytes.
+Trouble reserves 8,212 bytes for its default packet pool.
+
+The linked release reserves 23,016 bytes for CPU0's stack and 24,576
+for CPU1. The largest individual frames include BLE task initialization
+at 10,880 bytes and `init_app` at 7,648. Keep these calls separate.
+These are frame sizes from Xtensa `entry` instructions. Callers, nested
+calls and interrupts consume additional space.
+
+| Task pool | Static bytes |
+| --- | ---: |
+| Main | 1,088 |
+| BLE | 10,880 |
+| Heartbeat | 96 |
+| Audio | 3,376 |
+| Keyboard | 1,056 |
+
+Check task pools and stacks again after integration. The second symbol
+column is hexadecimal. Use the difference between CPU0 stack symbols
+and the configured CPU1 stack length. The ELF includes alias reservations
+and the stack in its aggregate BSS count.
 
 ```sh
-grep -E 'finch_boot::(runtime::[A-Z]+|panel::DRAFTS|phone::LINK|FRAME|.*POOL|.*HEAP)$|DEFAULT_POOL$|_stack_(start|end)_cpu0$' \
-    target/xtensa-esp32s3-none-elf/release/finch-boot.symbols
+elf=target/xtensa-esp32s3-none-elf/release/finch-boot
+grep -E 'finch_boot::(runtime::[A-Z]+|audio::[A-Z]+|phone::LINK|FRAME|.*POOL|.*HEAP|.*STACK|.*APP)$|DEFAULT_POOL$|_stack_(start|end)_cpu0$|::start::BUFFER$' "$elf.symbols"
+xtensa-esp-elf-size -A "$elf"
+xtensa-esp-elf-objdump -dC "$elf" | grep -A1 -E 'finch_boot::.*(poll|write_in_place.*|init_app)>:$'
 ```
 
 The BLE controller and RTOS share a 96 KiB internal heap, following
@@ -145,7 +179,9 @@ and await I/O. Dropping a pending receive leaves the item queued.
 `cancel_pending()` returns the number discarded and leaves dispatched
 work with the consumer.
 
-The heartbeat requests a battery refresh and reports one inbox per tick.
+The display checks commands and audio results after each key or link
+change and after 25 ms of idle time. It refreshes the battery on redraw
+and at least once a second while idle. The heartbeat reports one inbox per tick.
 `stats()` returns depth, high-water mark, rejection and
 cancellation counts and the largest CPU0 stack sample in bytes.
 Dispatch samples the stack automatically. Call `sample_stack()` inside
@@ -155,10 +191,11 @@ executor frames and can miss peaks between calls.
 ## Pending board checks
 
 Check the splash ID against the serial heartbeat after a cold restart.
-Verify keyboard editing, battery and brightness. Test pairing, reconnect,
+Verify keyboard editing, battery and brightness. Check capture, repeated
+playback, clipping, cancellation and Robot36 reception during BLE traffic.
+Measure both cores' stack peaks, heap use and input latency. Test pairing, reconnect,
 resync and prompt clearing without recording the code.
 With all owners attached, run simultaneous traffic. Exceed each capacity
-and stop the burst. Record
-stack samples and queue high-water marks. Confirm that rejection counts
+and stop the burst. Record stack samples and queue high-water marks. Confirm that rejection counts
 increase, queues drain, new work completes and heartbeat uptime continues
 without a reset.

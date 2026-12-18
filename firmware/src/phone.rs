@@ -1,9 +1,38 @@
 //! The BLE task is the sole producer of COMMANDS and sole consumer of BLE.
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use finch_phone::{Error, Node, Profile, Session};
+use finch_phone::{Error, Incoming, Node, Packet, Payload, Profile, Session};
+use finch_runtime::App;
 use sha2::{Digest, Sha256};
 
 use crate::runtime::{BLE, COMMANDS};
+
+/// The local runtime assigns IDs, hops and acknowledgements. Never forward phone GPS.
+pub fn outgoing(app: &mut App, packet: &Packet) -> Result<(), finch_runtime::Error> {
+    match &packet.payload {
+        Payload::Text(text) if packet.channel == 0 && !packet.want_response => {
+            app.phone_text(packet.to, text)
+        }
+        _ => Err(finch_runtime::Error::InvalidText),
+    }
+}
+
+/// Pass the same frame to App::receive first. Forward only the text it accepted.
+pub fn incoming(raw: &[u8], (from, text): (u32, finch_phone::Text)) -> Option<Incoming> {
+    let (header, _) = finch_mesh::Header::parse(raw).ok()?;
+    (header.from == from).then_some(Incoming {
+        from,
+        rx_time: 0,
+        packet: Packet {
+            to: header.to,
+            id: header.id,
+            hop_limit: header.hop_limit,
+            want_ack: header.want_ack,
+            channel: 0,
+            want_response: false,
+            payload: Payload::Text(text),
+        },
+    })
+}
 
 pub struct Identity {
     pub node: u32,
@@ -109,6 +138,65 @@ impl finch_phone::ble::Bridge for Bridge {
 mod tests {
     use super::*;
     use finch_phone::{Action, Incoming, Payload};
+
+    #[test]
+    fn phone_text_crosses_two_simulated_nodes_only_after_connect() {
+        use finch_mesh::{Channel, PacketIds};
+        use finch_radio::Region;
+        use finch_runtime::{Error, Output};
+        use finch_ui::Settings;
+
+        let mut packet = Packet {
+            to: 42,
+            id: 123,
+            channel: 0,
+            hop_limit: 7,
+            want_ack: false,
+            want_response: false,
+            payload: Payload::Text("hello".try_into().unwrap()),
+        };
+        assert_eq!(outgoing(&mut App::default(), &packet), Err(Error::Offline));
+        let node = |local| {
+            let mut app = App::new(Settings {
+                region: Some("US"),
+                ..Settings::default()
+            });
+            app.connect(
+                Region::Us,
+                local,
+                Channel::new("fixture", &[42; 16]).unwrap(),
+                PacketIds::reserved(0, 10).unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+            app
+        };
+        let mut sender = node(7);
+        let mut receiver = node(42);
+        outgoing(&mut sender, &packet).unwrap();
+        let Some(Output::Transmit(frame)) = sender.poll(0).unwrap() else {
+            panic!()
+        };
+        let raw = frame.as_bytes();
+        let rx = receiver.receive(0, raw).unwrap();
+        let forwarded = incoming(raw, rx.text.unwrap()).unwrap();
+        assert_eq!(forwarded.from, 7);
+        assert_eq!(forwarded.packet.to, 42);
+        assert_eq!(forwarded.packet.id, 1);
+        assert_eq!(forwarded.packet.payload, packet.payload);
+        assert_eq!(receiver.ui().message(), Some(("!00000007", "hello")));
+        packet.channel = 1;
+        assert!(outgoing(&mut sender, &packet).is_err());
+        packet.channel = 0;
+        packet.payload = Payload::Position(finch_phone::Position {
+            latitude_i: 0,
+            longitude_i: 0,
+            altitude: None,
+            time: 0,
+        });
+        assert!(outgoing(&mut sender, &packet).is_err());
+    }
 
     #[test]
     fn stable_device_identity_and_receive_only_profile() {

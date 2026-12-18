@@ -12,11 +12,13 @@ bench = false
 [dependencies]
 embassy-futures = "=0.1.2"
 embassy-sync = "=0.8.0"
+embedded-graphics = "=0.8.2"
 finch-geo = { path = "../crates/geo" }
 finch-image = { path = "../crates/image" }
 finch-mesh = { path = "../crates/mesh" }
 finch-phone = { path = "../crates/phone" }
 finch-radio = { path = "../crates/radio" }
+finch-runtime = { path = "../crates/runtime" }
 finch-sstv = { path = "../crates/sstv" }
 finch-store = { path = "../crates/storage", features = ["esp32s3"] }
 finch-ui = { path = "../crates/ui" }
@@ -31,7 +33,6 @@ critical-section = { version = "=1.2.0", features = ["std"] }
 cardputer-adv = "=0.5.0"
 embassy-executor = "=0.10.0"
 embassy-time = "=0.5.1"
-embedded-graphics = "=0.8.2"
 esp-alloc = { version = "0.11", features = ["esp32s3", "internal-heap-stats"] }
 esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32s3"] }
 esp-hal = { version = "=1.2.2", features = ["esp32s3", "unstable"] }
