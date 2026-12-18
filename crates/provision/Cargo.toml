@@ -1,0 +1,14 @@
+[package]
+name = "finch-provision"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+embedded-storage = "0.3.1"
+finch-mesh = { path = "../mesh" }
+finch-radio = { path = "../radio" }
+finch-store = { path = "../storage", features = ["esp32s3"] }
+
+[dev-dependencies]
+md-5 = "0.10.6"
