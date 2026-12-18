@@ -1060,7 +1060,10 @@ name = "finch-boot"
 version = "0.1.0"
 dependencies = [
  "cardputer-adv",
+ "critical-section",
  "embassy-executor",
+ "embassy-futures",
+ "embassy-sync 0.8.0",
  "embassy-time",
  "embedded-graphics",
  "esp-backtrace",
@@ -1068,6 +1071,7 @@ dependencies = [
  "esp-hal",
  "esp-println",
  "esp-rtos",
+ "xtensa-lx",
 ]
 
 [[package]]

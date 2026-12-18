@@ -64,3 +64,58 @@ script puts that pool in flash beyond the reach of the Xtensa `l32r`
 instruction. `boot.x` places the pool and `__post_init` before
 `.rwtext` in IRAM and reserves the same number of bytes in the DRAM
 alias. Recheck the map when updating the HAL or toolchain.
+
+## Runtime budgets
+
+Run `cargo test --locked` from this directory with host Rust. The tests
+interleave bursts on all five inboxes, fill and drain a queue, cancel
+pending work, drop a woken receiver and check that a backlog yields.
+
+The CPU0 Embassy executor shares a stack. Each owner awaits one
+`finch_boot::runtime` inbox. Only the UI has a consumer in this slice.
+The other inboxes hold non-owning `u32` notification IDs for future
+drivers. Keep payloads in bounded storage owned by the driver.
+
+| Inbox | Consumer | Slots | Static bytes including counters |
+| --- | --- | ---: | ---: |
+| RADIO | SX1262 owner | 8 | 84 |
+| UI | LCD task in main | 4 | 56 |
+| STORAGE | microSD owner | 4 | 68 |
+| GNSS | position parser | 2 | 60 |
+| BLE | phone transport | 8 | 84 |
+
+These are initial limits for bursty radio and BLE traffic, smaller UI
+and storage backlogs and two pending GNSS updates. Verify them under
+load. The five queues use 352 bytes in total. The main and heartbeat
+task pools use 816 and 96 bytes respectively. Check the release ELF
+after changing an event type or async task. The second column below
+gives each symbol's size in hexadecimal.
+
+```sh
+grep -E 'finch_boot::(runtime::[A-Z]+|.*POOL)$' \
+    target/xtensa-esp32s3-none-elf/release/finch-boot.symbols
+```
+
+Each subsystem allocates zero heap bytes in this build. The target
+builds only `core` and compiler builtins and has no global allocator.
+The ROM symbol table includes allocator addresses even when unused.
+
+Use `try_send(item)` from a producer. On overload it returns `Err(item)`
+and increments the rejection count. `receive().await` yields before
+each FIFO dequeue, even under sustained traffic. Keep handlers bounded
+and await I/O. Dropping a pending receive leaves the item queued.
+`cancel_pending()` returns the number discarded and leaves dispatched
+work with the consumer.
+
+The heartbeat toggles a green square once per second and reports one
+inbox per tick. `stats()` returns depth, high-water mark, rejection and
+cancellation counts and the largest CPU0 stack sample in bytes.
+Dispatch samples the stack automatically. Call `sample_stack()` inside
+deep handler paths too. Zero means no sample. Samples include shared
+executor frames and can miss peaks between calls.
+
+Hardware validation remains open. With all five owners attached, run
+simultaneous traffic, exceed each capacity and stop the burst. Record
+stack samples and queue high-water marks. Confirm that rejection counts
+increase, queues drain, new work completes and heartbeat uptime continues
+without a reset.
