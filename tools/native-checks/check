@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PYTHONDONTWRITEBYTECODE=1
+shopt -s nullglob
+manifests=(crates/*/Cargo.toml)
+
+case ${1:-host} in
+    host)
+        for manifest in "${manifests[@]}"; do
+            echo "Testing $manifest"
+            cargo test --locked --manifest-path "$manifest"
+        done
+        if [[ -f tools/native-release/test_release.py ]]; then
+            python3 -m unittest discover -s tools/native-release -v
+        fi
+        ;;
+    references)
+        if [[ -f crates/image/Cargo.toml ]]; then
+            cargo test --locked --manifest-path crates/image/Cargo.toml \
+                --test codec -- --ignored --exact python_parity
+        fi
+        if [[ -f crates/sstv/Cargo.toml ]]; then
+            # The Python reference runs target/release/examples/pcm relative to cwd.
+            reference="$PWD/crates/sstv/tests/reference.py"
+            mkdir -p tools/native-checks/.local
+            cargo build --locked --release --manifest-path crates/sstv/Cargo.toml \
+                --target-dir tools/native-checks/.local/target --example pcm
+            (cd tools/native-checks/.local && python "$reference")
+        fi
+        ;;
+    xtensa)
+        for manifest in "${manifests[@]}"; do
+            echo "Cross-building $manifest"
+            features=()
+            if [[ $manifest == crates/storage/Cargo.toml ]]; then
+                features=(--features esp32s3)
+            fi
+            cargo +esp build --locked --release --lib -Zbuild-std=core \
+                --target xtensa-esp32s3-none-elf --manifest-path "$manifest" "${features[@]}"
+        done
+        ;;
+    *)
+        echo 'usage: check [host|references|xtensa]' >&2
+        exit 2
+        ;;
+esac
