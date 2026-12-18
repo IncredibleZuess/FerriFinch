@@ -1,0 +1,68 @@
+diff --git a/src/FSCommon.h b/src/FSCommon.h
+index de43225..81bf262 100644
+--- a/src/FSCommon.h
++++ b/src/FSCommon.h
+@@ -35,7 +35,7 @@ using namespace STM32_LittleFS_Namespace;
+ // ESP32 version
+ #include "LittleFS.h"
+ #define FSCom LittleFS
+-#define FSBegin() FSCom.begin(true) // format on failure
++#define FSBegin() FSCom.begin(true, "/littlefs", 10, "ffprefs") // Only FerriFinch storage
+ #define FILE_O_WRITE "w"
+ #define FILE_O_READ "r"
+ #endif
+diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
+index f229c5d..ce25908 100644
+--- a/src/mesh/NodeDB.cpp
++++ b/src/mesh/NodeDB.cpp
+@@ -1128,8 +1128,7 @@ bool NodeDB::factoryReset(bool eraseBleBonds)
+     if (eraseBleBonds) {
+         LOG_INFO("Erase BLE bonds");
+ #ifdef ARCH_ESP32
+-        // This will erase what's in NVS including ssl keys, persistent variables and ble pairing
+-        nvs_flash_erase();
++        LOG_WARN("M5Launcher shares NVS. Skipping full NVS erase.");
+ #endif
+ 
+ #ifdef ARCH_NRF52
+diff --git a/src/platform/esp32/MeshtasticOTA.cpp b/src/platform/esp32/MeshtasticOTA.cpp
+index ce59188..4b2d889 100644
+--- a/src/platform/esp32/MeshtasticOTA.cpp
++++ b/src/platform/esp32/MeshtasticOTA.cpp
+@@ -66,7 +66,7 @@ void saveConfig(meshtastic_Config_NetworkConfig *network, meshtastic_OTAMode met
+ 
+ const esp_partition_t *getAppPartition()
+ {
+-    return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
++    return nullptr; // M5Launcher owns the other app slots.
+ }
+ 
+ bool getAppDesc(const esp_partition_t *part, esp_app_desc_t *app_desc)
+@@ -120,7 +120,7 @@ const char *getVersion()
+ {
+     const esp_partition_t *part = getAppPartition();
+     static esp_app_desc_t app_desc;
+-    if (!getAppDesc(part, &app_desc))
++    if (!part || !getAppDesc(part, &app_desc))
+         return "";
+     return app_desc.version;
+ }
+diff --git a/src/FinchGuard.cpp b/src/FinchGuard.cpp
+new file mode 100644
+index 0000000..e46b6d2
+--- /dev/null
++++ b/src/FinchGuard.cpp
+@@ -0,0 +1,13 @@
++#include <esp_partition.h>
++
++extern "C" esp_err_t __real_esp_partition_erase_range(const esp_partition_t *, size_t, size_t);
++
++// Arduino retries a failed NVS mount by erasing the entire shared partition.
++// Permit normal sector maintenance but refuse a whole-store reset.
++extern "C" esp_err_t __wrap_esp_partition_erase_range(const esp_partition_t *part, size_t offset, size_t size)
++{
++    if (part && part->type == ESP_PARTITION_TYPE_DATA && part->subtype == ESP_PARTITION_SUBTYPE_DATA_NVS &&
++        offset == 0 && size == part->size)
++        return ESP_ERR_NOT_SUPPORTED;
++    return __real_esp_partition_erase_range(part, offset, size);
++}

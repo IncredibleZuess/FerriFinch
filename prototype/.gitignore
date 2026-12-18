@@ -1,0 +1,4 @@
+/target/
+/firmware/
+/__pycache__/
+/.venv/
