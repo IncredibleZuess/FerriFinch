@@ -1,0 +1,283 @@
+use crate::{Error, Output, location::Location};
+use core::num::NonZeroU32;
+use finch_geo::Point;
+use finch_image::{Bitmap, OwnedSender, Peer, Receiver, Step};
+use finch_mesh::{
+    self as mesh, BROADCAST, Channel, Frame, MAX_DATA, Message, PacketIds, Policy, Router,
+};
+use finch_ui::{Event, TEXT_LIMIT, Ui};
+use heapless::{Deque, String, format};
+
+const RETRY_MS: u32 = 30_000;
+
+/// LongFast SF11, 250 kHz, CR 4/5, explicit header, CRC, LDRO off.
+/// Symbols last 8192 us. Include 16 + 4.25 preamble and 8 fixed payload symbols.
+pub fn airtime_ms(frame: &Frame) -> u64 {
+    let blocks = (8 * frame.as_bytes().len() as u64).div_ceil(44);
+    ((28 + 5 * blocks) * 8192 + 2048).div_ceil(1000)
+}
+
+#[derive(Default)]
+pub struct Reception {
+    /// One UTF-8 message for the phone. No forwarding backlog in the app.
+    pub text: Option<(u32, String<233>)>,
+    pub receipt: Option<mesh::Receipt>,
+    /// An ACK or relay could not fit. Inbox delivery still stands.
+    pub dropped_response: bool,
+}
+
+struct Images {
+    node: u32,
+    peer: Peer,
+    rx: Receiver,
+    tx: Option<OwnedSender>,
+    reply: Option<finch_image::Receipt>,
+}
+
+pub(super) struct Link {
+    local: u32,
+    router: Router<32, 2>,
+    ids: PacketIds,
+    pub destination: u32,
+    texts: Deque<(u32, String<TEXT_LIMIT>), 3>,
+    responses: Deque<(u64, Frame), 2>,
+    images: Option<Images>,
+}
+
+impl Link {
+    pub fn new(
+        local: u32,
+        channel: Channel,
+        ids: PacketIds,
+        image_peer: Option<u32>,
+        relay: bool,
+    ) -> Result<Self, Error> {
+        let policy = Policy {
+            hops: 2,
+            relay,
+            retry_ms: RETRY_MS,
+            retries: 2,
+            history_ms: 180_000,
+        };
+        let router = Router::new(local, channel, policy)?;
+        let images = if let Some(node) = image_peer {
+            let peer = Peer::new(node)
+                .filter(|_| node != local)
+                .ok_or(Error::InvalidPeer)?;
+            Some(Images {
+                node,
+                peer,
+                rx: Receiver::new(peer, 600_000),
+                tx: None,
+                reply: None,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            local,
+            router,
+            ids,
+            destination: BROADCAST,
+            texts: Deque::new(),
+            responses: Deque::new(),
+            images,
+        })
+    }
+
+    pub fn validate_destination(&self, to: u32) -> Result<(), Error> {
+        if to == 0 || to == self.local {
+            return Err(Error::InvalidPeer);
+        }
+        Ok(())
+    }
+
+    pub fn enqueue(&mut self, to: u32, text: &str) -> Result<(), Error> {
+        self.validate_destination(to)?;
+        if text.trim().is_empty() {
+            return Err(Error::InvalidText);
+        }
+        let text = String::try_from(text).map_err(|_| Error::InvalidText)?;
+        self.texts.push_back((to, text)).map_err(|_| Error::Busy)
+    }
+
+    pub fn start_image(&mut self, pixels: &Bitmap) -> Result<(), Error> {
+        let images = self.images.as_mut().ok_or(Error::InvalidPeer)?;
+        if images.tx.is_some() {
+            return Err(Error::Busy);
+        }
+        images.tx = Some(OwnedSender::new(
+            images.peer,
+            self.ids.take()?,
+            *pixels,
+            NonZeroU32::new(RETRY_MS).unwrap(),
+        ));
+        Ok(())
+    }
+
+    pub fn expire(&mut self, now: u64) {
+        if let Some(images) = &mut self.images {
+            images.rx.expire(now);
+        }
+        while self
+            .responses
+            .front()
+            .is_some_and(|(deadline, _)| now >= *deadline)
+        {
+            self.responses.pop_front();
+        }
+    }
+
+    pub fn receive(
+        &mut self,
+        now: u64,
+        raw: &[u8],
+        ui: &mut Ui,
+        location: &mut Location,
+    ) -> Result<Reception, Error> {
+        let mut scratch = [0; MAX_DATA];
+        let received = self.router.receive(now, &mut self.ids, raw, &mut scratch)?;
+        self.expire(now);
+        let mut result = Reception {
+            receipt: received.receipt,
+            ..Reception::default()
+        };
+        if let Some(frame) = received.transmit {
+            let deadline = now.saturating_add(RETRY_MS.into());
+            result.dropped_response = self.responses.push_back((deadline, frame)).is_err();
+        }
+        let Some(packet) = received.inbox else {
+            return Ok(result);
+        };
+        let from = packet.header.from;
+        match packet.message {
+            Message::Text(text) => {
+                let name = format!(9; "!{from:08x}").unwrap();
+                ui.update(Event::Incoming { from: &name, text });
+                result.text = Some((
+                    from,
+                    String::try_from(text).map_err(|_| Error::InvalidText)?,
+                ));
+            }
+            Message::Position(pos) => {
+                if let Some(point) = Point::new(pos.latitude_i, pos.longitude_i) {
+                    location.observe(ui, now, from, point);
+                }
+            }
+            Message::Private(bytes) if packet.header.to == self.local => {
+                if let Some(images) = &mut self.images
+                    && from == images.node
+                {
+                    images.receive(ui, now, bytes);
+                }
+            }
+            _ => {}
+        }
+        Ok(result)
+    }
+
+    pub fn poll(
+        &mut self,
+        now: u64,
+        location: &mut Location,
+        sharing: bool,
+    ) -> Result<Option<Output>, Error> {
+        if let Some((_, frame)) = self.responses.pop_front() {
+            return Ok(Some(Output::Transmit(frame)));
+        }
+        if let Some(images) = &mut self.images
+            && let Some(receipt) = images.reply.take()
+        {
+            let frame = self.router.send(
+                now,
+                &mut self.ids,
+                images.node,
+                Message::Private(&receipt),
+                false,
+            )?;
+            return Ok(Some(Output::Transmit(frame)));
+        }
+        if let Some(retry) = self.router.poll(now) {
+            return Ok(Some(match retry.transmit {
+                Some(frame) => Output::Transmit(frame),
+                None => Output::TimedOut(retry.id),
+            }));
+        }
+        if let Some((to, text)) = self.texts.front() {
+            match self.router.send(
+                now,
+                &mut self.ids,
+                *to,
+                Message::Text(text),
+                *to != BROADCAST,
+            ) {
+                Ok(frame) => {
+                    self.texts.pop_front();
+                    return Ok(Some(Output::Transmit(frame)));
+                }
+                Err(mesh::Error::QueueFull) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if let Some(images) = &mut self.images
+            && let Some(tx) = &mut images.tx
+        {
+            match tx.poll(now) {
+                Step::Send(packet) => {
+                    let frame = self.router.send(
+                        now,
+                        &mut self.ids,
+                        images.node,
+                        Message::Private(&packet),
+                        false,
+                    )?;
+                    return Ok(Some(Output::Transmit(frame)));
+                }
+                Step::WaitUntil(_) => {}
+                Step::Delivered => {
+                    images.tx = None;
+                    return Ok(Some(Output::ImageDelivered));
+                }
+                Step::Incomplete { confirmed } => {
+                    images.tx = None;
+                    return Ok(Some(Output::ImageIncomplete { confirmed }));
+                }
+            }
+        }
+        if sharing && let Some(position) = location.position(now) {
+            let frame = self.router.send(
+                now,
+                &mut self.ids,
+                BROADCAST,
+                Message::Position(position),
+                false,
+            )?;
+            return Ok(Some(Output::Transmit(frame)));
+        }
+        Ok(None)
+    }
+}
+
+impl Images {
+    fn receive(&mut self, ui: &mut Ui, now: u64, bytes: &[u8]) {
+        if let Some(tx) = &mut self.tx
+            && tx.receipt(self.node, bytes)
+        {
+            return;
+        }
+        let Some(update) = self.rx.receive(self.node, now, bytes) else {
+            return;
+        };
+        if update.changed
+            && let Some(pixels) = self.rx.image()
+        {
+            ui.update(Event::Image {
+                pixels,
+                passes: update.seen.count_ones() as u8,
+            });
+        }
+        if let Some(reply) = update.reply {
+            self.reply = Some(reply);
+        }
+    }
+}
